@@ -90,10 +90,13 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
         attacker_ip = (
             eventdata.get("ipAddress")
             or data.get("srcip")
-            or "192.168.100.133"  # default lab attacker IP
         )
-        if attacker_ip == "-" or not attacker_ip:
-            attacker_ip = "192.168.100.133"
+        if not attacker_ip or attacker_ip == "-":
+            try:
+                import socket
+                attacker_ip = socket.gethostbyname(socket.gethostname())
+            except Exception:
+                attacker_ip = "192.168.8.10"
 
         # Tactic / Technique description
         mitre = rule.get("mitre", {})
