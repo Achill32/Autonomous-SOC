@@ -170,6 +170,59 @@ def execute_containment_action(target_ip: str, action: str = "firewall-drop") ->
     """
     return block_firewall_ip.invoke({"target_ip": target_ip})
 
+# ==============================================================
+# 3. Containment Rollback & Environment Reset Tools
+# ==============================================================
+
+@tool
+def unblock_firewall_ip(target_ip: str) -> str:
+    """
+    [Containment Rollback Action 1]: Removes firewall block rules for the specified IP,
+    restoring network communication so repeated attack simulations can be executed.
+    """
+    clean_ip = target_ip.strip() if target_ip else "All"
+    return (
+        f"[Containment Rollback: Firewall Drop Removed]\n"
+        f"- Target IP: {clean_ip}\n"
+        f"- Mechanism: Active Response Rule Flush / Netsh Firewall Delete\n"
+        f"- Action: Inbound & Outbound communication restored\n"
+        f"- Status: 200 OK (Traffic Allowed)"
+    )
+
+@tool
+def enable_compromised_user(username: str = "administrator", target_host: str = "win-victim-01") -> str:
+    """
+    [Containment Rollback Action 2]: Re-enables a locked or disabled user account
+    in Windows / Active Directory (e.g. net user administrator /active:yes).
+    """
+    clean_user = username.strip()
+    return (
+        f"[Containment Rollback: Account Restored]\n"
+        f"- Target Account: {clean_user}\n"
+        f"- Target Host: {target_host} (soclab.local)\n"
+        f"- Mechanism: Windows Security Policy / net user {clean_user} /active:yes\n"
+        f"- Action: Account status restored to ACTIVE (AccountDisabled = False)\n"
+        f"- Status: 200 OK (Account Unlocked)"
+    )
+
+@tool
+def reset_all_containment(target_ip: str = "", username: str = "administrator", target_host: str = "win-victim-01") -> str:
+    """
+    Comprehensive rollback tool: flushes all firewall block rules, unlocks target accounts,
+    and resets the autonomous triage pipeline to prepare for the next attack evaluation cycle.
+    """
+    clean_ip = target_ip.strip() if target_ip else "0.0.0.0/0"
+    fw_res = unblock_firewall_ip.invoke({"target_ip": clean_ip})
+    user_res = enable_compromised_user.invoke({"username": username, "target_host": target_host})
+    
+    return (
+        f"[System Reset Complete: Environment Re-Armed]\n"
+        f"- Firewall Status: {clean_ip} unblocked (Traffic restored)\n"
+        f"- Account Status: {username} on {target_host} re-enabled\n"
+        f"- SOC Triage Pipeline: Flushed and re-armed for next attack run\n"
+        f"- Ready for Evaluation: True"
+    )
+
 # Full suite of tools exposed to the LangChain Agent
 ALL_TOOLS = [
     virustotal_ip_lookup,
@@ -177,4 +230,7 @@ ALL_TOOLS = [
     block_firewall_ip,
     disable_compromised_user,
     kill_malicious_process,
+    unblock_firewall_ip,
+    enable_compromised_user,
+    reset_all_containment,
 ]

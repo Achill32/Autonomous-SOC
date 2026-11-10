@@ -13,6 +13,9 @@ from tools import (
     disable_compromised_user,
     kill_malicious_process,
     execute_containment_action,
+    reset_all_containment,
+    unblock_firewall_ip,
+    enable_compromised_user,
 )
 
 # Reports directory
@@ -61,6 +64,20 @@ with st.sidebar:
             st.toast(f"⚡ Attack launched from WSL2 against {current_target_ip}!", icon="🔥")
         except Exception as e:
             st.error(f"Failed to launch attack: {e}")
+
+    if st.button("🔄 Reset Lab & Containment", use_container_width=True, type="primary", help="Flushes all containment rules, unlocks accounts, and re-arms the lab for the next attack"):
+        try:
+            reset_all_containment.invoke({"target_ip": current_target_ip, "username": "administrator", "target_host": "win-victim-01"})
+            st.session_state.investigation_log = []
+            st.session_state.verdict_text = None
+            st.session_state.containment_actions = []
+            st.session_state.containment = None
+            st.session_state.last_report_path = None
+            st.toast("🔄 Lab re-armed! Ready for next attack cycle.", icon="🛡️")
+            time.sleep(0.3)
+            st.rerun()
+        except Exception as e:
+            st.error(f"Reset failed: {e}")
 
     st.markdown("---")
     st.subheader("🧩 View Toggles")
@@ -254,8 +271,25 @@ if show_metrics and active_panels > 0:
                 "timestamp": datetime.utcnow()
             }
 
-        if st.session_state.containment_actions:
-            st.caption(f"Active Containment Measures: {', '.join(set(st.session_state.containment_actions))}")
+        if st.session_state.containment_actions or st.session_state.containment:
+            st.caption(f"Active Containment Measures: {', '.join(set(st.session_state.containment_actions)) if st.session_state.containment_actions else 'Enforced'}")
+            if st.button("🔄 Roll Back Containment & Re-Arm Lab", use_container_width=True, type="secondary"):
+                try:
+                    res = reset_all_containment.invoke({
+                        "target_ip": top.get("Attacker IP", ""),
+                        "username": "administrator",
+                        "target_host": top.get("Target", "win-victim-01")
+                    })
+                    st.session_state.containment_actions = []
+                    st.session_state.containment = None
+                    st.session_state.investigation_log = []
+                    st.session_state.verdict_text = None
+                    st.session_state.last_report_path = None
+                    st.toast("✅ Containment measures flushed!", icon="🔄")
+                    time.sleep(0.3)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Rollback error: {e}")
 
         st.markdown("---")
         st.markdown("**📄 Incident Report**")
