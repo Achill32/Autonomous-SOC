@@ -52,7 +52,7 @@ def get_victim_ip():
 
 with st.sidebar:
     st.title("⚙️ Operations Center")
-    auto_refresh = st.checkbox("🔄 Enable Auto-Refresh (5s)", value=False)
+    auto_refresh = st.checkbox("🔄 Live Telemetry Auto-Stream (2s)", value=True)
     
     st.markdown("---")
     st.subheader("⚡ Attack Simulator")
@@ -60,8 +60,9 @@ with st.sidebar:
     st.caption(f"Target: win-victim-01 ({current_target_ip})")
     if st.button("🚀 Trigger RDP Brute Force", use_container_width=True, type="secondary"):
         try:
-            subprocess.Popen(["wsl", "-e", "hydra", "-l", "administrator", "-P", "/home/asus/attack/passwords.txt", "-t", "1", "-W", "1", f"rdp://{current_target_ip}"])
-            st.toast(f"⚡ Attack launched from WSL2 against {current_target_ip}!", icon="🔥")
+            attack_script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "simulate_attack.py")
+            subprocess.Popen([sys.executable, attack_script, current_target_ip])
+            st.toast(f"⚡ Live Attack launched against {current_target_ip}! Watch Telemetry update...", icon="🔥")
         except Exception as e:
             st.error(f"Failed to launch attack: {e}")
 
@@ -333,7 +334,7 @@ if show_metrics and active_panels > 0:
             st.caption(f"📁 Last saved report: `{st.session_state.last_report_path}`")
     col_idx += 1
 
-# Time-Series Refresh Loop
+# Time-Series Live Streaming Loop
 if auto_refresh:
-    time.sleep(5)
+    time.sleep(2)
     st.rerun()
