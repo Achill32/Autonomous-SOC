@@ -9,10 +9,10 @@ echo ========================================================
 echo.
 
 :: Auto-detect Victim IP dynamically using VirtualBox MAC address
-for /f "tokens=1" %%i in ('powershell -NoProfile -Command "(arp -a | Select-String '08-00-27-ab-ac-6d' | ForEach-Object { ($_ -split '\s+')[1] })"') do set VICTIM_IP=%%i
+for /f "tokens=1" %%i in ('powershell -NoProfile -Command "([regex]::Match((arp -a ^| Out-String), '(?m)^\s*(192\.168\.\d+\.\d+)\s+08-00-27-ab-ac-6d')).Groups[1].Value"') do set VICTIM_IP=%%i
 
 if "%VICTIM_IP%"=="" (
-    set VICTIM_IP=192.168.8.17
+    set VICTIM_IP=192.168.8.22
 )
 
 echo Target: Win-Victim (!VICTIM_IP!)

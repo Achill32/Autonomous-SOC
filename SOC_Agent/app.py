@@ -42,13 +42,13 @@ st.markdown("""
 # 2. Sidebar Controls
 def get_victim_ip():
     try:
-        cmd = 'powershell -NoProfile -Command "(arp -a | Select-String \'08-00-27-ab-ac-6d\' | ForEach-Object { ($_ -split \'\\s+\')[1] })"'
+        cmd = 'powershell -NoProfile -Command "([regex]::Match((arp -a | Out-String), \'(?m)^\\s*(192\\.168\\.\\d+\\.\\d+)\\s+08-00-27-ab-ac-6d\')).Groups[1].Value"'
         res = subprocess.check_output(cmd, shell=True, text=True).strip()
         if res:
-            return res.split()[0]
+            return res
     except Exception:
         pass
-    return "192.168.8.17"
+    return "192.168.8.22"
 
 with st.sidebar:
     st.title("⚙️ Operations Center")
