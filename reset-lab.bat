@@ -25,7 +25,7 @@ if %errorLevel% equ 0 (
 )
 
 echo [3/4] Flushing Wazuh telemetry log (alerts.json)...
-wsl -d Ubuntu -u root bash -c "cat /dev/null > /var/ossec/logs/alerts/alerts.json" >nul 2>&1
+wsl -d Ubuntu -u root truncate -s 0 /var/ossec/logs/alerts/alerts.json >nul 2>&1
 
 echo.
 echo [4/4] Containment state rolled back!

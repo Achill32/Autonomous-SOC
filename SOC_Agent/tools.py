@@ -217,7 +217,7 @@ def reset_all_containment(target_ip: str = "", username: str = "administrator", 
     
     # 3. Flush Wazuh alerts.json to provide a pristine telemetry slate for the next attack
     try:
-        subprocess.run('wsl -d Ubuntu -u root bash -c "cat /dev/null > /var/ossec/logs/alerts/alerts.json"', shell=True, timeout=5)
+        subprocess.run('wsl -d Ubuntu -u root truncate -s 0 /var/ossec/logs/alerts/alerts.json', shell=True, timeout=5)
     except Exception:
         pass
     
