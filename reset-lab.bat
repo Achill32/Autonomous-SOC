@@ -24,8 +24,11 @@ if %errorLevel% equ 0 (
     echo [2/3] Win-Victim VM is not running - skipping in-guest unlock.
 )
 
+echo [3/4] Flushing Wazuh telemetry log (alerts.json)...
+wsl -d Ubuntu -u root bash -c "cat /dev/null > /var/ossec/logs/alerts/alerts.json" >nul 2>&1
+
 echo.
-echo [3/3] Containment state rolled back!
+echo [4/4] Containment state rolled back!
 echo ========================================================
 echo   SUCCESS: Lab is re-armed and ready for the next attack!
 echo ========================================================

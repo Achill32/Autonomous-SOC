@@ -98,9 +98,10 @@ raw_alerts = fetch_recent_alerts(limit=50)
 incidents = normalize_incidents(raw_alerts)
 
 # Fallback if no alerts have occurred yet
+has_real_incidents = bool(incidents)
 if not incidents:
     incidents = [
-        {"Risk": 85, "Incident ID": "INC-60115", "Target": "win-victim-01", "Attacker IP": "192.168.100.133", "Tactic": "Brute Force", "Description": "Multiple logon failures - RDP Brute Force", "Timestamp": datetime.utcnow().isoformat(), "Raw": {}}
+        {"Risk": 85, "Incident ID": "INC-60115", "Target": "win-victim-01", "Attacker IP": "192.168.8.19", "Tactic": "Brute Force (MITRE T1110)", "Description": "Multiple logon failures - RDP Brute Force", "Timestamp": datetime.utcnow().isoformat(), "Raw": {}}
     ]
 
 # Display DataFrame
@@ -109,7 +110,7 @@ df = pd.DataFrame(incidents)[["Risk", "Incident ID", "Target", "Attacker IP", "T
 # Top KPI Banner
 kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 kpi1.metric(label="System Status", value="🟢 DUAL-AGENT ONLINE", delta="TriageSentinel + PolicyAuditor", delta_color="off")
-kpi2.metric(label="Active Threats", value=str(len(df)), delta=f"{len(df[df['Risk'] >= 70])} High Priority", delta_color="inverse")
+kpi2.metric(label="Active Threats", value=str(len(df) if has_real_incidents else 0), delta=f"{len(df[df['Risk'] >= 70]) if has_real_incidents else 0} High Priority", delta_color="inverse")
 kpi3.metric(label="Mean Time to Detect (MTTD)", value="1.1s", delta="-14.5m (vs Manual)", delta_color="inverse")
 kpi4.metric(label="Mean Time to Respond (MTTR)", value="3.2s", delta="-42.0m (vs Manual)", delta_color="inverse")
 
@@ -176,21 +177,27 @@ if show_telemetry and active_panels > 0:
             use_container_width=True
         )
         
-        st.markdown("**🔍 Investigate Raw SIEM Alert**")
-        top_incident = incidents[0]
-        with st.expander(f"Drill-Down: {top_incident['Incident ID']} ({top_incident['Tactic']})"):
+        st.markdown("**🔍 Select Incident to Investigate:**")
+        incident_labels = [
+            f"[{inc['Risk']}] {inc['Incident ID']} - {inc['Tactic']} ({inc['Target']})"
+            for inc in incidents
+        ]
+        selected_idx = st.selectbox("Active Threats", options=range(len(incident_labels)), format_func=lambda i: incident_labels[i], label_visibility="collapsed")
+        selected_incident = incidents[selected_idx]
+        
+        with st.expander(f"Drill-Down: {selected_incident['Incident ID']} ({selected_incident['Tactic']})", expanded=True):
             st.json({
-                "timestamp": top_incident.get("Timestamp"),
+                "timestamp": selected_incident.get("Timestamp"),
                 "rule": {
-                    "level": top_incident.get("Rule Level", 9),
-                    "description": top_incident.get("Description")
+                    "level": selected_incident.get("Rule Level", 9),
+                    "description": selected_incident.get("Description")
                 },
                 "agent": {
-                    "name": top_incident.get("Target")
+                    "name": selected_incident.get("Target")
                 },
                 "data": {
-                    "srcip": top_incident.get("Attacker IP"),
-                    "action": top_incident.get("Tactic")
+                    "srcip": selected_incident.get("Attacker IP"),
+                    "action": selected_incident.get("Tactic")
                 }
             })
     col_idx += 1
@@ -201,11 +208,10 @@ if show_reasoning and active_panels > 0:
         st.subheader("🧠 Dual-Agent Engine")
         st.caption("Agent 1 (TriageSentinel) ➔ Agent 2 (PolicyAuditor)")
         
-        top_incident = incidents[0]
-        if st.button(f"▶ Process Threat ({top_incident['Incident ID']})", type="primary", use_container_width=True):
+        if st.button(f"▶ Process Threat ({selected_incident['Incident ID']})", type="primary", use_container_width=True):
             with st.container(border=True):
                 with st.spinner("🤖 Dual-Agent Framework collaborating on threat analysis..."):
-                    result = run_triage(top_incident)
+                    result = run_triage(selected_incident)
                 
                 # Render the live timeline from both agents
                 for step in result["timeline"]:
@@ -233,7 +239,7 @@ if show_metrics and active_panels > 0:
     with cols[col_idx]:
         st.subheader("⚡ Containment Actions")
         st.caption("Project Scope Actions (Project ID: 955)")
-        top = incidents[0]
+        top = selected_incident
         
         # Action 1: Blocking IP on Firewall
         if st.button("🛡️ 1. Block Attacker IP (Firewall)", use_container_width=True):

@@ -43,8 +43,14 @@ def fetch_recent_alerts(limit: int = 100) -> list[dict]:
                     alert = json.loads(line)
                     rule = alert.get("rule", {})
                     level = rule.get("level", 0)
+                    groups = rule.get("groups", [])
+                    rule_id = str(rule.get("id", ""))
                     
-                    # Filter for interesting alerts (level >= 4 or Windows security events)
+                    # Filter out benign dpkg / package manager noise from the Ubuntu manager
+                    if "dpkg" in groups or rule_id in ["2902", "2904"]:
+                        continue
+                    
+                    # Filter for security alerts (level >= 4 or Windows security events)
                     if level >= 4:
                         alerts.append(alert)
                         if len(alerts) >= limit:
@@ -74,8 +80,20 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
         
         # Calculate a normalized Risk score (0 to 100) based on rule level
         rule_level = rule.get("level", 5)
-        # Rule levels in Wazuh range from 0 to 16
-        risk_score = min(100, int((rule_level / 15.0) * 100))
+        rule_id = str(rule.get("id", ""))
+        desc = rule.get("description", "")
+        groups = rule.get("groups", [])
+        
+        # Priority scoring: elevate active attacks on monitored endpoints above compliance checks
+        if rule_id == "60115" or "Multiple logon failures" in desc:
+            risk_score = 85
+        elif rule_id == "60122" or "authentication_failed" in groups:
+            risk_score = 70
+        elif "sca" in groups or "SCA summary" in desc:
+            risk_score = 35
+        else:
+            # Rule levels in Wazuh range from 0 to 16
+            risk_score = min(100, int((rule_level / 15.0) * 100))
         
         # Determine incident ID
         inc_id = f"INC-{a.get('id', '0').split('.')[-1][-5:]}"
@@ -96,15 +114,19 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
                 import socket
                 attacker_ip = socket.gethostbyname(socket.gethostname())
             except Exception:
-                attacker_ip = "192.168.8.10"
+                attacker_ip = "192.168.8.19"
 
         # Tactic / Technique description
         mitre = rule.get("mitre", {})
         techniques = mitre.get("technique", [])
-        if techniques and isinstance(techniques, list):
+        if rule_id == "60115" or "Multiple logon failures" in desc:
+            tactic = "Brute Force (MITRE T1110)"
+        elif rule_id == "60122":
+            tactic = "Logon Failure (T1110)"
+        elif techniques and isinstance(techniques, list):
             tactic = techniques[0]
-        elif rule.get("description"):
-            tactic = rule.get("description")[:32]
+        elif desc:
+            tactic = desc[:32]
         else:
             tactic = "Suspicious Activity"
 
@@ -120,6 +142,6 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
             "Raw": a
         })
 
-    # Sort descending by risk score
-    incidents.sort(key=lambda x: x["Risk"], reverse=True)
+    # Sort by Risk descending, then by Timestamp descending
+    incidents.sort(key=lambda x: (x["Risk"], x["Timestamp"]), reverse=True)
     return incidents

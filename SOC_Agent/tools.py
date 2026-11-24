@@ -215,10 +215,17 @@ def reset_all_containment(target_ip: str = "", username: str = "administrator", 
     fw_res = unblock_firewall_ip.invoke({"target_ip": clean_ip})
     user_res = enable_compromised_user.invoke({"username": username, "target_host": target_host})
     
+    # 3. Flush Wazuh alerts.json to provide a pristine telemetry slate for the next attack
+    try:
+        subprocess.run('wsl -d Ubuntu -u root bash -c "cat /dev/null > /var/ossec/logs/alerts/alerts.json"', shell=True, timeout=5)
+    except Exception:
+        pass
+    
     return (
         f"[System Reset Complete: Environment Re-Armed]\n"
         f"- Firewall Status: {clean_ip} unblocked (Traffic restored)\n"
         f"- Account Status: {username} on {target_host} re-enabled\n"
+        f"- Wazuh Telemetry: Flushed alerts.json (Pristine state)\n"
         f"- SOC Triage Pipeline: Flushed and re-armed for next attack run\n"
         f"- Ready for Evaluation: True"
     )

