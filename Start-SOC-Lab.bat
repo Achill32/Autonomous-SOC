@@ -38,7 +38,7 @@ echo.
 echo [4/4] Launching SOC Agent Streamlit Dashboard...
 netstat -ano | findstr :8501 >nul
 if %errorLevel% neq 0 (
-    start "SOC Agent Dashboard" /min cmd /c "cd /d C:\Users\ASUS\Documents\Important\FYP2026\Prototype\SOC_Agent && python -m streamlit run app.py --server.headless true"
+    start "SOC Agent Dashboard" /min cmd /c "cd /d C:\Users\ASUS\Documents\Important\FYP2026\Prototype\SOC_Agent && .venv\Scripts\python.exe -m streamlit run app.py --server.headless true"
     timeout /t 3 /nobreak >nul
 )
 

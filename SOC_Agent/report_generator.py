@@ -11,6 +11,18 @@ Built with reportlab. No external assets required.
 
 from io import BytesIO
 from datetime import datetime
+from xml.sax.saxutils import escape
+
+
+def _fmt_ts(val, time_only: bool = False) -> str:
+    if isinstance(val, datetime):
+        return val.strftime("%H:%M:%S" if time_only else "%Y-%m-%d %H:%M:%S")
+    s = str(val or "N/A").strip()
+    if time_only and " " in s:
+        s = s.split(" ")[1]
+    elif time_only and "T" in s:
+        s = s.split("T")[1]
+    return s[:8] if time_only else s[:19]
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
@@ -37,7 +49,9 @@ WHITE = colors.white
 # MITRE ATT&CK quick-reference mapping for the tactics this lab emits
 MITRE_MAP = {
     "Privilege Escalation": ("TA0004", "Privilege Escalation", "T1068 - Exploitation for Privilege Escalation"),
-    "Brute Force": ("TA0006", "Credential Access", "T1110 - Brute Force"),
+    "Brute Force": ("TA0006", "Credential Access", "T1110 - Brute Force / ARTEX Credential Spray"),
+    "Credential Spray Attempt": ("TA0006", "Credential Access", "T1110.003 - Password Spraying"),
+    "Supply-Chain Malware & C2": ("TA0002 / TA0011", "Execution & Command and Control", "T1195.002 / T1071.001 - LiteLLM Supply-Chain Trojan & C2"),
     "Port Scan": ("TA0043", "Reconnaissance", "T1595 - Active Scanning"),
 }
 
@@ -227,7 +241,7 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
         ["Target Asset", incident["Target"], "Attacker IP", incident["Attacker IP"]],
         ["Tactic (Observed)", tactic, "MITRE ATT&CK ID", mitre[0] if mitre else "N/A"],
         ["Technique", mitre[2] if mitre else "N/A", "Risk Score", f"{risk}/100 ({rlabel})"],
-        ["First Detected (UTC)", (timeline[0]["timestamp"].strftime("%Y-%m-%d %H:%M:%S") if timeline else "N/A"),
+        ["First Detected (UTC)", (_fmt_ts(timeline[0].get("timestamp")) if timeline else "N/A"),
          "Status", "Contained" if containment else "Awaiting Containment"],
     ]
     dt = Table(
@@ -251,6 +265,13 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
     ioc_rows = [["Type", "Value", "Confidence"],
                 ["IPv4 Address", incident["Attacker IP"], "High"],
                 ["Target Host", incident["Target"], "Confirmed (internal asset)"]]
+    if incident.get("Target User") and incident["Target User"] != "N/A":
+        ioc_rows.append(["Targeted Account", incident["Target User"], "Verified"])
+    if incident.get("Process Name") and incident["Process Name"] != "N/A":
+        proc_str = f"{incident['Process Name']} (PID {incident.get('Process PID', 'N/A')})"
+        ioc_rows.append(["Malicious Process", proc_str, "Confirmed (Sysmon)"])
+    if incident.get("File Hash") and incident["File Hash"] != "N/A":
+        ioc_rows.append(["SHA256 File Hash", incident["File Hash"], "High (VirusTotal Enriched)"])
     ioc_tbl = Table(ioc_rows, colWidths=[35 * mm, 80 * mm, 52 * mm])
     ioc_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), NAVY),
@@ -272,9 +293,9 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
         tl_rows = [["Time (UTC)", "Phase", "Detail"]]
         for step in timeline:
             tl_rows.append([
-                step["timestamp"].strftime("%H:%M:%S"),
+                _fmt_ts(step.get("timestamp"), time_only=True),
                 step["phase"],
-                Paragraph(step["text"], styles["Mono"]),
+                Paragraph(escape(str(step["text"])).replace("\n", "<br/>"), styles["Mono"]),
             ])
         tl_tbl = Table(tl_rows, colWidths=[22 * mm, 25 * mm, 120 * mm])
         tl_tbl.setStyle(TableStyle([
@@ -299,10 +320,10 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
         resp_rows = [
             ["Status", containment.get("status", "N/A")],
             ["Action Executed", containment.get("command", "N/A")],
-            ["Executed At (UTC)", containment["timestamp"].strftime("%Y-%m-%d %H:%M:%S") if containment.get("timestamp") else "N/A"],
-            ["Authorized By", "Automated Playbook (Human-in-the-loop approval)"],
+            ["Executed At (UTC)", _fmt_ts(containment.get("timestamp")) if containment.get("timestamp") else "N/A"],
+            ["Authorized By", containment.get("authorized_by", "Autonomous PolicyAuditor Consensus (WinRM Enforced)")],
         ]
-        rt = Table([[Paragraph(a, styles["CellLabel"]), Paragraph(str(b), styles["Mono"])] for a, b in resp_rows],
+        rt = Table([[Paragraph(a, styles["CellLabel"]), Paragraph(escape(str(b)).replace("\n", "<br/>"), styles["Mono"])] for a, b in resp_rows],
                    colWidths=[40 * mm, 127 * mm])
         rt.setStyle(TableStyle([
             ("BOX", (0, 0), (-1, -1), 0.6, LIGHT_GRID),

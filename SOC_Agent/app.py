@@ -1,161 +1,228 @@
-import streamlit as st
-import pandas as pd
-import time
+"""
+app.py
+------
+Autonomous Dual-Agent Tier-1 SOC Observability & Audit Console (Project ID: 955).
+Supports:
+- Autonomous Closed-Loop Mode (zero-click triage + PolicyAuditor + WinRM containment)
+- Supervised HITL Mode (demo toggle comparing automated vs human sign-off)
+- Scenario 1 (ARTEX / FortiBleed Recon & Spray) + Scenario 2 (LiteLLM Supply-Chain Malware & C2)
+- Empirical live MTTD & MTTR evaluation metrics and ReportLab PDF export
+"""
+
 import os
 import sys
+import time
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
+import pandas as pd
+import streamlit as st
 
 from report_generator import generate_incident_report
 from wazuh_reader import fetch_recent_alerts, normalize_incidents
-from agent_core import run_triage
-from tools import (
-    block_firewall_ip,
-    disable_compromised_user,
-    kill_malicious_process,
-    execute_containment_action,
-    reset_all_containment,
-    unblock_firewall_ip,
-    enable_compromised_user,
+from agent_core import (
+    run_triage,
+    execute_approved_actions,
+    load_triage_state,
+    save_triage_state,
 )
+from tools import reset_all_containment, get_victim_ip
 
-# Reports directory
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+PROTOTYPE_DIR = os.path.dirname(APP_DIR)
 REPORTS_DIR = os.path.join(APP_DIR, "reports")
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
-# 1. Page Configuration
-st.set_page_config(page_title="Dual-Agent Tier-1 SOC Triage System", page_icon="🛡️", layout="wide")
+st.set_page_config(
+    page_title="Autonomous AI SOC | Project ID 955",
+    page_icon="🛡️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-# Custom CSS for tighter layout and professional SOC styling
 st.markdown("""
     <style>
-        .block-container { padding-top: 1rem; padding-bottom: 1rem; }
-        [data-testid="stMetric"] {
-            background-color: #1e1e2e;
+        .main { background-color: #0e1117; }
+        .stMetric {
+            background-color: #161b22;
             padding: 15px;
-            border-radius: 5px;
-            border: 1px solid #333;
+            border-radius: 6px;
+            border: 1px solid #30363d;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.45rem !important;
         }
     </style>
 """, unsafe_allow_html=True)
 
-# 2. Sidebar Controls
-def get_victim_ip():
-    try:
-        cmd = 'powershell -NoProfile -Command "([regex]::Match((arp -a | Out-String), \'(?m)^\\s*(192\\.168\\.\\d+\\.\\d+)\\s+08-00-27-ab-ac-6d\')).Groups[1].Value"'
-        res = subprocess.check_output(cmd, shell=True, text=True).strip()
-        if res:
-            return res
-    except Exception:
-        pass
-    return "192.168.8.22"
+# ------------------------------------------------------------------
+# 1. Persistent Triage State Initialization
+# ------------------------------------------------------------------
+triage_state = load_triage_state()
+processed_ids = set(triage_state.get("processed_ids", []))
+history = triage_state.get("history", [])
 
+st.session_state.setdefault("last_result", None)
+st.session_state.setdefault("last_report_path", None)
+
+# ------------------------------------------------------------------
+# 2. Sidebar Operations & Scenario Control
+# ------------------------------------------------------------------
 with st.sidebar:
     st.title("⚙️ Operations Center")
+    autonomous_mode = st.toggle(
+        "🤖 Autonomous Closed-Loop Mode",
+        value=True,
+        help="ON: AI investigates, audits, and enforces WinRM containment automatically without waiting for a human. OFF: Supervised HITL approval mode.",
+    )
     auto_refresh = st.checkbox("🔄 Live Telemetry Auto-Stream (2s)", value=True)
-    
-    st.markdown("---")
-    st.subheader("⚡ Attack Simulator")
-    current_target_ip = get_victim_ip()
-    st.caption(f"Target: win-victim-01 ({current_target_ip})")
-    if st.button("🚀 Trigger RDP Brute Force", use_container_width=True, type="secondary"):
-        try:
-            attack_script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "simulate_attack.py")
-            subprocess.Popen([sys.executable, attack_script, current_target_ip])
-            st.toast(f"⚡ Live Attack launched against {current_target_ip}! Watch Telemetry update...", icon="🔥")
-        except Exception as e:
-            st.error(f"Failed to launch attack: {e}")
 
-    if st.button("🔄 Reset Lab & Containment", use_container_width=True, type="primary", help="Flushes all containment rules, unlocks accounts, and re-arms the lab for the next attack"):
+    st.markdown("---")
+    st.subheader("⚡ 2026 Attack Simulators")
+    current_target_ip = get_victim_ip()
+    st.caption(f"Target Asset: `win-victim-01` ({current_target_ip})")
+
+    if st.button("🎯 Scenario 1: ARTEX / FortiBleed Spray", use_container_width=True, type="secondary"):
         try:
-            reset_all_containment.invoke({"target_ip": current_target_ip, "username": "administrator", "target_host": "win-victim-01"})
-            st.session_state.investigation_log = []
-            st.session_state.verdict_text = None
-            st.session_state.containment_actions = []
-            st.session_state.containment = None
+            script = os.path.join(PROTOTYPE_DIR, "simulate_attack.py")
+            subprocess.Popen([sys.executable, script, current_target_ip])
+            st.toast(f"🔥 Scenario 1 launched against {current_target_ip}!", icon="🎯")
+        except Exception as exc:
+            st.error(f"Scenario 1 launch error: {exc}")
+
+    if st.button("🦠 Scenario 2: LiteLLM Malware & C2", use_container_width=True, type="secondary"):
+        try:
+            script = os.path.join(PROTOTYPE_DIR, "simulate_malware.py")
+            subprocess.Popen([sys.executable, script, current_target_ip])
+            st.toast(f"☣️ Scenario 2 (LiteLLM Trojan + C2) launched on {current_target_ip}!", icon="🦠")
+        except Exception as exc:
+            st.error(f"Scenario 2 launch error: {exc}")
+
+    if st.button("🔄 Reset Lab & Re-Arm", use_container_width=True, type="primary", help="Flushes WinRM firewall rules, unlocks svc_demo, cleans staging, and resets telemetry watermark"):
+        try:
+            reset_all_containment.invoke({"target_ip": current_target_ip, "username": "svc_demo", "target_host": "win-victim-01"})
+            st.session_state.last_result = None
             st.session_state.last_report_path = None
-            st.toast("🔄 Lab re-armed! Ready for next attack cycle.", icon="🛡️")
+            st.toast("🛡️ Lab re-armed & telemetry clean!", icon="✅")
             time.sleep(0.3)
             st.rerun()
-        except Exception as e:
-            st.error(f"Reset failed: {e}")
+        except Exception as exc:
+            st.error(f"Reset failed: {exc}")
 
     st.markdown("---")
-    st.subheader("🧩 View Toggles")
-    show_telemetry = st.checkbox("📡 Threat Telemetry", value=True)
+    st.subheader("🧩 Console Panels")
+    show_telemetry = st.checkbox("📡 Live SIEM Telemetry", value=True)
     show_reasoning = st.checkbox("🧠 Dual-Agent Reasoning", value=True)
-    show_metrics = st.checkbox("⚡ Containment Console", value=True)
-    
+    show_metrics = st.checkbox("⚡ Autonomous Enforcement", value=True)
+
     st.markdown("---")
-    st.caption("Project ID: 955 | Supervisor: Qistina Najwa")
-    st.caption("Architecture: Dual-Agent Collaborative Framework")
+    st.caption("Project ID: 955 | FYP2 (Adam Imtiyaz)")
+    st.caption("Supervisor: Madam Qistina Najwa")
 
-# 3. Main Header & Top KPI Banner
-st.title("🛡️ Dual-Agent Autonomous Tier-1 SOC Triage System")
-st.caption("Architecture: Agent 1 (TriageSentinel) + Agent 2 (PolicyAuditor) | LLM: Groq (openai/gpt-oss-120b) | SIEM: Wazuh v4.14 | Threat Intel: VirusTotal v3")
-
-# Fetch Real Alerts from Wazuh Stack
-raw_alerts = fetch_recent_alerts(limit=50)
+# ------------------------------------------------------------------
+# 3. Real SIEM Ingestion & Autonomous Trigger Loop
+# ------------------------------------------------------------------
+raw_alerts = fetch_recent_alerts(limit=120)
 incidents = normalize_incidents(raw_alerts)
-
-# Fallback if no alerts have occurred yet
 has_real_incidents = bool(incidents)
-if not incidents:
-    incidents = [
-        {"Risk": 85, "Incident ID": "INC-60115", "Target": "win-victim-01", "Attacker IP": "192.168.8.19", "Tactic": "Brute Force (MITRE T1110)", "Description": "Multiple logon failures - RDP Brute Force", "Timestamp": datetime.utcnow().isoformat(), "Raw": {}}
-    ]
 
-# Display DataFrame
-df = pd.DataFrame(incidents)[["Risk", "Incident ID", "Target", "Attacker IP", "Tactic"]]
+# Automatically trigger closed-loop triage for fresh high-priority alerts (Risk >= 70)
+newly_processed = False
+if has_real_incidents:
+    for inc in incidents:
+        inc_id = inc["Incident ID"]
+        if inc["Risk"] >= 70 and inc_id not in processed_ids:
+            with st.spinner(f"🤖 Autonomous Loop analyzing & containing {inc_id} ({inc['Tactic']})..."):
+                res = run_triage(inc, autonomous=autonomous_mode)
+            processed_ids.add(inc_id)
+            triage_state["processed_ids"] = list(processed_ids)
 
-# Top KPI Banner
-kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-kpi1.metric(label="System Status", value="🟢 DUAL-AGENT ONLINE", delta="TriageSentinel + PolicyAuditor", delta_color="off")
-kpi2.metric(label="Active Threats", value=str(len(df) if has_real_incidents else 0), delta=f"{len(df[df['Risk'] >= 70]) if has_real_incidents else 0} High Priority", delta_color="inverse")
-kpi3.metric(label="Mean Time to Detect (MTTD)", value="1.1s", delta="-14.5m (vs Manual)", delta_color="inverse")
-kpi4.metric(label="Mean Time to Respond (MTTR)", value="3.2s", delta="-42.0m (vs Manual)", delta_color="inverse")
+            history_entry = {
+                "Incident ID": inc_id,
+                "Tactic": inc["Tactic"],
+                "Target": inc["Target"],
+                "Attacker IP": inc["Attacker IP"],
+                "Verdict": res["verdict"],
+                "Status": res["containment"]["status"] if res.get("containment") else ("AWAITING APPROVAL" if res.get("pending_actions") else res["audit_status"]),
+                "MTTD (s)": res["mttd_sec"],
+                "MTTR (s)": res["mttr_sec"],
+                "Timestamp": datetime.utcnow().strftime("%H:%M:%S UTC"),
+            }
+            history.insert(0, history_entry)
+            triage_state["history"] = history[:20]
+
+            # Persist JSON-safe record per incident
+            serializable_tl = [
+                {"phase": s["phase"], "text": s["text"], "timestamp": s["timestamp"].strftime("%Y-%m-%d %H:%M:%S")}
+                for s in res["timeline"]
+            ]
+            triage_state.setdefault("records", {})[inc_id] = {
+                "verdict": res["verdict"],
+                "audit_status": res["audit_status"],
+                "containment_executed": res["containment_executed"],
+                "pending_actions": res["pending_actions"],
+                "mttd_sec": res["mttd_sec"],
+                "mttr_sec": res["mttr_sec"],
+                "timeline": serializable_tl,
+                "containment_cmd": res["containment"]["command"] if res.get("containment") else "",
+                "containment_status": res["containment"]["status"] if res.get("containment") else "",
+            }
+            save_triage_state(triage_state)
+            st.session_state.last_result = res
+            newly_processed = True
+            if res.get("containment_executed"):
+                st.toast(f"⚡ Contained {inc_id} autonomously in {res['mttr_sec']}s!", icon="🛡️")
+            break  # Process newest critical incident per refresh cycle smoothly
+
+# ------------------------------------------------------------------
+# 4. Header & Live Empirical KPI Banner (Objective 3: MTTD / MTTR)
+# ------------------------------------------------------------------
+st.title("🛡️ Autonomous Tier-1 SOC Agent & Containment Console")
+mode_badge = "🟢 AUTO" if autonomous_mode else "🟡 HITL"
+st.caption("Agent 1 (`TriageSentinel` ReAct + VT) ➔ Agent 2 (`PolicyAuditor` Scope Guardrail) ➔ Real WinRM Containment (`win-victim-01`)")
+
+if history:
+    latest_mttd = f"{history[0]['MTTD (s)']}s"
+    latest_mttr = f"{history[0]['MTTR (s)']}s"
+    avg_mttr = round(sum(h["MTTR (s)"] for h in history) / len(history), 2)
+    mttr_delta = f"Avg {avg_mttr}s (vs ~30m)"
+    mttd_delta = "vs ~15m Manual"
+else:
+    latest_mttd = "Idle"
+    latest_mttr = "Idle"
+    mttr_delta = "Waiting telemetry"
+    mttd_delta = "Waiting telemetry"
+
+contained_total = sum(1 for h in history if "CONTAINED" in str(h.get("Status", "")))
+
+k1, k2, k3, k4 = st.columns(4)
+k1.metric("Operating Mode", mode_badge, delta="Zero Human Clicks" if autonomous_mode else "Human Sign-Off", delta_color="off")
+k2.metric("Triaged / Contained", f"{len(incidents)} / {contained_total}", delta=f"{len([i for i in incidents if i['Risk'] >= 70])} Critical" if has_real_incidents else "Clean Telemetry", delta_color="inverse" if has_real_incidents else "off")
+k3.metric("Measured MTTD (AI)", latest_mttd, delta=mttd_delta, delta_color="normal")
+k4.metric("Measured MTTR (AI)", latest_mttr, delta=mttr_delta, delta_color="normal")
 
 st.markdown("---")
 
-# Persistent state
-st.session_state.setdefault("investigation_log", [])
-st.session_state.setdefault("verdict_text", None)
-st.session_state.setdefault("containment_actions", [])
-st.session_state.setdefault("containment", None)
-st.session_state.setdefault("last_report_path", None)
 
-# Dynamic Asymmetrical Column Sizing
-active_panels = sum([show_telemetry, show_reasoning, show_metrics])
-if active_panels == 3:
-    cols = st.columns([1.3, 1.2, 1.1], gap="large")
-elif active_panels > 0:
-    cols = st.columns(active_panels, gap="large")
-else:
-    st.info("👈 Please enable at least one panel in the sidebar.")
-    cols = []
-
-col_idx = 0
-
-# Helper to render steps
 def render_step(phase: str, text: str):
     if phase == "SYSTEM":
         st.caption(f"🔧 `[{phase}]` {text}")
     elif "AGENT 1: THOUGHT" in phase:
         st.markdown(f"💭 **Agent 1 (TriageSentinel):** {text}")
     elif "AGENT 1: ACTION" in phase:
-        st.info(f"🛠️ **Agent 1 Action:** {text}")
+        st.info(f"🛠️ **Agent 1 Threat Intel Call:** {text}")
     elif "AGENT 1: OBSERVE" in phase:
         st.code(text, language="text")
     elif "AGENT 1: PROPOSED VERDICT" in phase:
-        st.markdown(f"⚖️ **Agent 1 Proposed Finding:** `{text}`")
+        st.markdown(f"⚖️ **Agent 1 Finding:** `{text}`")
     elif "AGENT 2: AUDIT REVIEW" in phase:
         st.markdown(f"🛡️ **Agent 2 (PolicyAuditor):** {text}")
     elif "AGENT 2: AUDIT DECISION" in phase:
-        st.warning(f"📋 **Agent 2 Safety Audit & Sign-off:**\n\n```text\n{text}\n```")
+        st.warning(f"📋 **Agent 2 Safety Sign-Off:**\n\n```text\n{text}\n```")
+    elif "AUTONOMOUS ENFORCEMENT" in phase:
+        st.success(f"⚡ **{phase}:**\n\n```text\n{text}\n```")
     elif phase == "VERDICT":
         if "TRUE POSITIVE" in text:
-            st.error(f"⚠️ **{text}**")
+            st.error(f"🚨 **{text}**")
         elif "FALSE POSITIVE" in text:
             st.success(f"🟢 **{text}**")
         else:
@@ -163,179 +230,158 @@ def render_step(phase: str, text: str):
     else:
         st.write(f"[{phase}] {text}")
 
-# PANEL 1: Threat Telemetry & Drill-Down
+
+active_panels = sum([show_telemetry, show_reasoning, show_metrics])
+cols = st.columns([1.25, 1.25, 1.1], gap="large") if active_panels == 3 else (st.columns(active_panels, gap="large") if active_panels > 0 else [])
+col_idx = 0
+selected_incident = None
+
+# ------------------------------------------------------------------
+# PANEL 1: Live SIEM Telemetry
+# ------------------------------------------------------------------
 if show_telemetry and active_panels > 0:
     with cols[col_idx]:
         st.subheader("📡 Live Telemetry (Wazuh)")
-        
-        st.dataframe(
-            df,
-            column_config={
-                "Risk": st.column_config.ProgressColumn(
-                    "Risk Score", help="Criticality", format="%d", min_value=0, max_value=100
-                ),
-            },
-            hide_index=True,
-            use_container_width=True
-        )
-        
-        st.markdown("**🔍 Select Incident to Investigate:**")
-        incident_labels = [
-            f"[{inc['Risk']}] {inc['Incident ID']} - {inc['Tactic']} ({inc['Target']})"
-            for inc in incidents
-        ]
-        selected_idx = st.selectbox("Active Threats", options=range(len(incident_labels)), format_func=lambda i: incident_labels[i], label_visibility="collapsed")
-        selected_incident = incidents[selected_idx]
-        
-        with st.expander(f"Drill-Down: {selected_incident['Incident ID']} ({selected_incident['Tactic']})", expanded=True):
-            st.json({
-                "timestamp": selected_incident.get("Timestamp"),
-                "rule": {
-                    "level": selected_incident.get("Rule Level", 9),
-                    "description": selected_incident.get("Description")
+        if has_real_incidents:
+            df = pd.DataFrame(incidents)[["Risk", "Incident ID", "Target", "Attacker IP", "Tactic"]]
+            st.dataframe(
+                df,
+                column_config={
+                    "Risk": st.column_config.ProgressColumn("Risk Score", format="%d", min_value=0, max_value=100),
                 },
-                "agent": {
-                    "name": selected_incident.get("Target")
-                },
-                "data": {
-                    "srcip": selected_incident.get("Attacker IP"),
-                    "action": selected_incident.get("Tactic")
-                }
-            })
+                hide_index=True,
+                use_container_width=True,
+            )
+            labels = [f"[{i['Risk']}] {i['Incident ID']} — {i['Tactic']}" for i in incidents]
+            sel_idx = st.selectbox("Inspect Incident", range(len(labels)), format_func=lambda idx: labels[idx], label_visibility="collapsed")
+            selected_incident = incidents[sel_idx]
+
+            with st.expander(f"🔍 Extracted IOCs & Raw Alert ({selected_incident['Incident ID']})", expanded=True):
+                st.json({
+                    "timestamp": selected_incident["Timestamp"],
+                    "rule": {"id": selected_incident["Rule ID"], "level": selected_incident["Rule Level"], "description": selected_incident["Description"]},
+                    "asset": {"name": selected_incident["Target"], "target_user": selected_incident["Target User"]},
+                    "iocs": {
+                        "attacker_or_c2_ip": selected_incident["Attacker IP"],
+                        "c2_port": selected_incident["C2 Port"],
+                        "process_name": selected_incident["Process Name"],
+                        "process_pid": selected_incident["Process PID"],
+                        "sha256_hash": selected_incident["File Hash"],
+                    },
+                })
+        else:
+            st.info("🟢 Telemetry clean (0 unread high-risk alerts after reset watermark).\n\nTrigger **Scenario 1** or **Scenario 2** in the sidebar to observe autonomous end-to-end containment.")
     col_idx += 1
 
-# PANEL 2: Real Dual-Agent AI Reasoning
+# ------------------------------------------------------------------
+# PANEL 2: Autonomous Dual-Agent Reasoning Trace
+# ------------------------------------------------------------------
 if show_reasoning and active_panels > 0:
     with cols[col_idx]:
         st.subheader("🧠 Dual-Agent Engine")
-        st.caption("Agent 1 (TriageSentinel) ➔ Agent 2 (PolicyAuditor)")
-        
-        if st.button(f"▶ Process Threat ({selected_incident['Incident ID']})", type="primary", use_container_width=True):
-            with st.container(border=True):
-                with st.spinner("🤖 Dual-Agent Framework collaborating on threat analysis..."):
-                    result = run_triage(selected_incident)
-                
-                # Render the live timeline from both agents
-                for step in result["timeline"]:
+        st.caption("TriageSentinel (ReAct + VirusTotal) ➔ PolicyAuditor (Maker-Checker)")
+
+        rec = triage_state.get("records", {}).get(selected_incident["Incident ID"]) if selected_incident else None
+        if selected_incident and not rec:
+            if st.button(f"▶ Manually Re-Run Triage ({selected_incident['Incident ID']})", use_container_width=True):
+                with st.spinner("Running Dual-Agent Loop..."):
+                    res = run_triage(selected_incident, autonomous=autonomous_mode)
+                processed_ids.add(selected_incident["Incident ID"])
+                triage_state["processed_ids"] = list(processed_ids)
+                triage_state.setdefault("records", {})[selected_incident["Incident ID"]] = {
+                    "verdict": res["verdict"],
+                    "audit_status": res["audit_status"],
+                    "containment_executed": res["containment_executed"],
+                    "pending_actions": res["pending_actions"],
+                    "mttd_sec": res["mttd_sec"],
+                    "mttr_sec": res["mttr_sec"],
+                    "timeline": [{"phase": s["phase"], "text": s["text"], "timestamp": s["timestamp"].strftime("%Y-%m-%d %H:%M:%S")} for s in res["timeline"]],
+                    "containment_cmd": res["containment"]["command"] if res.get("containment") else "",
+                    "containment_status": res["containment"]["status"] if res.get("containment") else "",
+                }
+                save_triage_state(triage_state)
+                st.rerun()
+
+        with st.container(border=True):
+            if rec and rec.get("timeline"):
+                st.caption(f"Live Trace for `{selected_incident['Incident ID']}` | MTTD: `{rec['mttd_sec']}s` | MTTR: `{rec['mttr_sec']}s`")
+                for step in rec["timeline"]:
                     render_step(step["phase"], step["text"])
-
-                st.session_state.investigation_log = result["timeline"]
-                st.session_state.verdict_text = result["verdict"]
-                if result.get("containment_executed"):
-                    st.session_state.containment_actions.extend(result["containment_executed"])
-        else:
-            with st.container(border=True):
-                if st.session_state.investigation_log:
-                    st.caption("Last Dual-Agent Investigation & Audit Trace:")
-                    for step in st.session_state.investigation_log:
-                        render_step(step["phase"], step["text"])
-                else:
-                    st.caption("Awaiting manual or automated trigger...")
-
-        if st.session_state.verdict_text:
-            st.caption(f"✅ Consensus Verdict: **{st.session_state.verdict_text}** — ready to generate incident report.")
+            elif st.session_state.last_result:
+                res = st.session_state.last_result
+                for step in res["timeline"]:
+                    render_step(step["phase"], step["text"])
+            else:
+                st.caption("Awaiting live SIEM alert ingestion. As soon as an attack fires, both agents will collaborate automatically here.")
     col_idx += 1
 
-# PANEL 3: Containment Console (Restricted to Project Scope Actions)
+# ------------------------------------------------------------------
+# PANEL 3: Autonomous Enforcement Audit Log & PDF Reporting
+# ------------------------------------------------------------------
 if show_metrics and active_panels > 0:
     with cols[col_idx]:
-        st.subheader("⚡ Containment Actions")
-        st.caption("Project Scope Actions (Project ID: 955)")
-        top = selected_incident
-        
-        # Action 1: Blocking IP on Firewall
-        if st.button("🛡️ 1. Block Attacker IP (Firewall)", use_container_width=True):
-            res = block_firewall_ip.invoke({"target_ip": top["Attacker IP"]})
-            st.success("✅ Firewall rule applied.")
-            st.code(res, language="text")
-            st.session_state.containment_actions.append(f"Firewall Block: {top['Attacker IP']}")
-            st.session_state.containment = {
-                "status": "EXECUTED",
-                "command": f"Firewall Drop: {top['Attacker IP']} | Status: 200 OK",
-                "timestamp": datetime.utcnow()
-            }
+        st.subheader("⚡ Autonomous Enforcement")
+        st.caption("Strict 3-Scope Actions Executed via WinRM (`win-victim-01`)")
 
-        # Action 2: Disabling User Account
-        if st.button("👤 2. Disable Targeted Account", use_container_width=True):
-            res = disable_compromised_user.invoke({"username": "administrator", "target_host": top["Target"]})
-            st.warning("⚠️ Target account locked/disabled in Active Directory.")
-            st.code(res, language="text")
-            st.session_state.containment_actions.append("Account Lockdown: administrator")
-            st.session_state.containment = {
-                "status": "EXECUTED",
-                "command": f"Account Disabled: administrator on {top['Target']}",
-                "timestamp": datetime.utcnow()
-            }
-
-        # Action 3: Killing Malicious Process
-        if st.button("⚡ 3. Kill Malicious Process", use_container_width=True):
-            res = kill_malicious_process.invoke({"process_name_or_pid": "malware.exe", "target_host": top["Target"]})
-            st.info("🛑 Malicious process terminated on endpoint.")
-            st.code(res, language="text")
-            st.session_state.containment_actions.append("Process Terminated: malware.exe")
-            st.session_state.containment = {
-                "status": "EXECUTED",
-                "command": f"Process Killed: malware.exe on {top['Target']}",
-                "timestamp": datetime.utcnow()
-            }
-
-        if st.session_state.containment_actions or st.session_state.containment:
-            st.caption(f"Active Containment Measures: {', '.join(set(st.session_state.containment_actions)) if st.session_state.containment_actions else 'Enforced'}")
-            if st.button("🔄 Roll Back Containment & Re-Arm Lab", use_container_width=True, type="secondary"):
-                try:
-                    res = reset_all_containment.invoke({
-                        "target_ip": top.get("Attacker IP", ""),
-                        "username": "administrator",
-                        "target_host": top.get("Target", "win-victim-01")
-                    })
-                    st.session_state.containment_actions = []
-                    st.session_state.containment = None
-                    st.session_state.investigation_log = []
-                    st.session_state.verdict_text = None
-                    st.session_state.last_report_path = None
-                    st.toast("✅ Containment measures flushed!", icon="🔄")
-                    time.sleep(0.3)
+        rec = triage_state.get("records", {}).get(selected_incident["Incident ID"]) if selected_incident else None
+        if rec:
+            if rec.get("containment_executed"):
+                st.success(f"🛡️ **Autonomously Contained ({len(rec['containment_executed'])} WinRM Actions)**")
+                for act_label in rec["containment_executed"]:
+                    st.code(f"✔ {act_label}", language="text")
+            elif rec.get("pending_actions"):
+                st.warning("🟡 Supervised Mode: PolicyAuditor approved actions — awaiting human click.")
+                if st.button("✅ Approve & Enforce WinRM Containment", type="primary", use_container_width=True):
+                    labels, exec_steps = execute_approved_actions(rec["pending_actions"])
+                    rec["containment_executed"] = labels
+                    rec["pending_actions"] = []
+                    rec["containment_status"] = "SUPERVISED ENFORCED"
+                    rec["containment_cmd"] = " | ".join(labels)
+                    for es in exec_steps:
+                        rec["timeline"].append({"phase": es["phase"], "text": es["text"], "timestamp": es["timestamp"].strftime("%Y-%m-%d %H:%M:%S")})
+                    save_triage_state(triage_state)
                     st.rerun()
-                except Exception as e:
-                    st.error(f"Rollback error: {e}")
+            else:
+                st.info(f"Audit Result: `{rec.get('audit_status')}` — No destructive actions executed.")
+        else:
+            st.info("No enforcement executed in current clean window yet.")
+
+        if history:
+            st.markdown("**📊 Live Evaluation Log (MTTD / MTTR)**")
+            st.dataframe(pd.DataFrame(history)[["Incident ID", "Tactic", "Status", "MTTD (s)", "MTTR (s)"]], hide_index=True, use_container_width=True)
 
         st.markdown("---")
-        st.markdown("**📄 Incident Report**")
+        st.markdown("**📄 Incident Response Dossier (PDF)**")
+        if selected_incident and rec and st.button("📝 Generate Incident Report (PDF)", type="primary", use_container_width=True):
+            pdf_timeline = [
+                {"phase": s["phase"], "text": s["text"], "timestamp": datetime.strptime(s["timestamp"], "%Y-%m-%d %H:%M:%S")}
+                for s in rec["timeline"]
+            ]
+            pdf_containment = {
+                "status": rec.get("containment_status") or "CONTAINED",
+                "command": rec.get("containment_cmd") or ", ".join(rec.get("containment_executed", [])),
+                "timestamp": datetime.utcnow(),
+                "authorized_by": "Dual-Agent Autonomous Consensus (WinRM)" if autonomous_mode else "Supervised Human Sign-Off",
+            } if rec.get("containment_executed") else None
 
-        generate_clicked = st.button(
-            "📝 Generate Incident Report (PDF)", use_container_width=True, type="primary"
-        )
-
-        if generate_clicked:
             pdf_bytes = generate_incident_report(
-                incident=top,
-                timeline=st.session_state.investigation_log,
-                containment=st.session_state.containment,
-                verdict_text=st.session_state.verdict_text,
+                incident=selected_incident,
+                timeline=pdf_timeline,
+                containment=pdf_containment,
+                verdict_text=rec.get("verdict"),
             )
-            filename = f"{top['Incident ID']}_incident_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.pdf"
-            filepath = os.path.join(REPORTS_DIR, filename)
-            with open(filepath, "wb") as f:
+            fname = f"{selected_incident['Incident ID']}_report_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.pdf"
+            fpath = os.path.join(REPORTS_DIR, fname)
+            with open(fpath, "wb") as f:
                 f.write(pdf_bytes)
+            st.session_state.last_report_path = fpath
+            st.success(f"✅ Saved PDF to `{fname}`")
+            st.download_button("⬇️ Download PDF", data=pdf_bytes, file_name=fname, mime="application/pdf", use_container_width=True)
 
-            st.session_state.last_report_path = filepath
-            st.success(f"✅ Report saved to:\n`{filepath}`")
-            st.download_button(
-                "⬇️ Download PDF to browser",
-                data=pdf_bytes,
-                file_name=filename,
-                mime="application/pdf",
-                use_container_width=True,
-                key=f"download_{filename}",
-            )
-        elif not st.session_state.investigation_log:
-            st.caption("⚠️ Run **Process Threat** first so the report includes the full AI reasoning timeline.")
-
-        if st.session_state.last_report_path and not generate_clicked:
-            st.caption(f"📁 Last saved report: `{st.session_state.last_report_path}`")
+        if st.session_state.last_report_path:
+            st.caption(f"📁 Latest report: `{st.session_state.last_report_path}`")
     col_idx += 1
 
-# Time-Series Live Streaming Loop
 if auto_refresh:
     time.sleep(2)
     st.rerun()
