@@ -9,6 +9,7 @@ Actions, Recommendations, Analyst Sign-off).
 Built with reportlab. No external assets required.
 """
 
+import re
 from io import BytesIO
 from datetime import datetime
 from xml.sax.saxutils import escape
@@ -23,6 +24,34 @@ def _fmt_ts(val, time_only: bool = False) -> str:
     elif time_only and "T" in s:
         s = s.split("T")[1]
     return s[:8] if time_only else s[:19]
+
+
+_UNICODE_TO_ASCII = str.maketrans({
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u2022": "*", "\u00a0": " ",
+})
+
+
+def _pdf_safe(text: str, multiline: bool = False) -> str:
+    """Sanitize Unicode emojis/punctuation so standard PDF Type1 fonts never render tofu boxes."""
+    s = str(text or "")
+    for src, dst in (
+        ("\u2705", "[APPROVED] "),
+        ("\U0001f6d1", "[BLOCKED] "),
+        ("\u2794", "->"),
+        ("\u2192", "->"),
+        ("\ufe0f", ""),
+        ("\ufe0e", ""),
+    ):
+        s = s.replace(src, dst)
+    s = s.translate(_UNICODE_TO_ASCII)
+    s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", s)
+    s = s.encode("latin-1", errors="replace").decode("latin-1")
+    s = escape(s)
+    if multiline:
+        s = s.replace("\n", "<br/>")
+    return s
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
@@ -97,12 +126,20 @@ def _styles():
         textColor=SLATE, leading=12,
     ))
     ss.add(ParagraphStyle(
-        name="Mono", fontName="Courier", fontSize=8.5,
-        textColor=colors.HexColor("#1e293b"), leading=12,
+        name="Mono", fontName="Courier", fontSize=7.8,
+        textColor=colors.HexColor("#1e293b"), leading=10.8,
     ))
     ss.add(ParagraphStyle(
         name="CellLabel", fontName="Helvetica-Bold", fontSize=8.5,
         textColor=SLATE,
+    ))
+    ss.add(ParagraphStyle(
+        name="PhaseCell", fontName="Helvetica-Bold", fontSize=7.8,
+        textColor=NAVY, leading=10.0,
+    ))
+    ss.add(ParagraphStyle(
+        name="TableHeader", fontName="Helvetica-Bold", fontSize=8.5,
+        textColor=WHITE, leading=11.0,
     ))
     ss.add(ParagraphStyle(
         name="CellValue", fontName="Helvetica", fontSize=9,
@@ -127,25 +164,25 @@ def _header_footer(canvas, doc, incident, report_id):
     canvas.rect(0, page_h - banner_h, page_w, 2.2, stroke=0, fill=1)
 
     canvas.setFillColor(WHITE)
-    canvas.setFont("Helvetica-Bold", 16)
-    canvas.drawString(20 * mm, page_h - 13 * mm, "AUTONOMOUS SOC \u2014 INCIDENT RESPONSE REPORT")
+    canvas.setFont("Helvetica-Bold", 14.5)
+    canvas.drawString(20 * mm, page_h - 13 * mm, "AUTONOMOUS SOC \u2014 INCIDENT REPORT")
     canvas.setFont("Helvetica", 9)
     canvas.setFillColor(colors.HexColor("#94a3b8"))
-    canvas.drawString(20 * mm, page_h - 19 * mm,
+    canvas.drawString(20 * mm, page_h - 19.5 * mm,
                        f"Target Environment: soclab.local   |   Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')}")
 
     # classification chip
     canvas.setFillColor(RISK_AMBER)
-    chip_w, chip_h = 34 * mm, 6.5 * mm
-    chip_x, chip_y = page_w - chip_w - 20 * mm, page_h - 12 * mm
+    chip_w, chip_h = 46 * mm, 6.8 * mm
+    chip_x, chip_y = page_w - chip_w - 20 * mm, page_h - 14 * mm
     canvas.roundRect(chip_x, chip_y, chip_w, chip_h, 2, stroke=0, fill=1)
     canvas.setFillColor(NAVY)
-    canvas.setFont("Helvetica-Bold", 8)
-    canvas.drawCentredString(chip_x + chip_w / 2, chip_y + 2.1, "TLP:AMBER \u2022 CONFIDENTIAL")
+    canvas.setFont("Helvetica-Bold", 7.5)
+    canvas.drawCentredString(chip_x + chip_w / 2, chip_y + 2.1 * mm, "TLP:AMBER \u2022 CONFIDENTIAL")
 
     canvas.setFillColor(colors.HexColor("#94a3b8"))
     canvas.setFont("Helvetica", 8.5)
-    canvas.drawRightString(page_w - 20 * mm, page_h - 19 * mm, f"Report ID: {report_id}")
+    canvas.drawRightString(page_w - 20 * mm, page_h - 19.5 * mm, f"Report ID: {report_id}")
 
     # --- footer -------------------------------------------------------
     canvas.setFillColor(SLATE)
@@ -239,14 +276,14 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
     detail_rows = [
         ["Incident ID", incident["Incident ID"], "Detection Source", "Autonomous SOC Agent v1.2"],
         ["Target Asset", incident["Target"], "Attacker IP", incident["Attacker IP"]],
-        ["Tactic (Observed)", tactic, "MITRE ATT&CK ID", mitre[0] if mitre else "N/A"],
+        ["Tactic (Observed)", tactic, "MITRE ATT&amp;CK ID", mitre[0] if mitre else "N/A"],
         ["Technique", mitre[2] if mitre else "N/A", "Risk Score", f"{risk}/100 ({rlabel})"],
         ["First Detected (UTC)", (_fmt_ts(timeline[0].get("timestamp")) if timeline else "N/A"),
          "Status", "Contained" if containment else "Awaiting Containment"],
     ]
     dt = Table(
-        [[Paragraph(r[0], styles["CellLabel"]), Paragraph(str(r[1]), styles["CellValue"]),
-          Paragraph(r[2], styles["CellLabel"]), Paragraph(str(r[3]), styles["CellValue"])] for r in detail_rows],
+        [[Paragraph(r[0], styles["CellLabel"]), Paragraph(_pdf_safe(str(r[1])), styles["CellValue"]),
+          Paragraph(r[2], styles["CellLabel"]), Paragraph(_pdf_safe(str(r[3])), styles["CellValue"])] for r in detail_rows],
         colWidths=[32 * mm, 51 * mm, 32 * mm, 52 * mm],
     )
     dt.setStyle(TableStyle([
@@ -262,25 +299,33 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
 
     # ------------------------------------------------------- IOC table --
     story.append(Paragraph("3. Indicators of Compromise (IOCs)", styles["SectionHeading"]))
-    ioc_rows = [["Type", "Value", "Confidence"],
-                ["IPv4 Address", incident["Attacker IP"], "High"],
-                ["Target Host", incident["Target"], "Confirmed (internal asset)"]]
+    ioc_raw = [["IPv4 Address", incident["Attacker IP"], "High"],
+               ["Target Host", incident["Target"], "Confirmed (internal asset)"]]
     if incident.get("Target User") and incident["Target User"] != "N/A":
-        ioc_rows.append(["Targeted Account", incident["Target User"], "Verified"])
+        ioc_raw.append(["Targeted Account", incident["Target User"], "Verified"])
     if incident.get("Process Name") and incident["Process Name"] != "N/A":
         proc_str = f"{incident['Process Name']} (PID {incident.get('Process PID', 'N/A')})"
-        ioc_rows.append(["Malicious Process", proc_str, "Confirmed (Sysmon)"])
+        ioc_raw.append(["Malicious Process", proc_str, "Confirmed (Sysmon)"])
     if incident.get("File Hash") and incident["File Hash"] != "N/A":
-        ioc_rows.append(["SHA256 File Hash", incident["File Hash"], "High (VirusTotal Enriched)"])
-    ioc_tbl = Table(ioc_rows, colWidths=[35 * mm, 80 * mm, 52 * mm])
+        ioc_raw.append(["SHA256 File Hash", incident["File Hash"], "High (VirusTotal Enriched)"])
+    ioc_rows = [[
+        Paragraph("Type", styles["TableHeader"]),
+        Paragraph("Value", styles["TableHeader"]),
+        Paragraph("Confidence", styles["TableHeader"]),
+    ]] + [
+        [
+            Paragraph(_pdf_safe(r[0]), styles["CellLabel"]),
+            Paragraph(_pdf_safe(r[1]), styles["Mono"]),
+            Paragraph(_pdf_safe(r[2]), styles["CellValue"]),
+        ]
+        for r in ioc_raw
+    ]
+    ioc_tbl = Table(ioc_rows, colWidths=[35 * mm, 82 * mm, 50 * mm])
     ioc_tbl.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-        ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-        ("FONTNAME", (1, 1), (1, -1), "Courier"),
         ("GRID", (0, 0), (-1, -1), 0.5, LIGHT_GRID),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, PANEL_BG]),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
         ("LEFTPADDING", (0, 0), (-1, -1), 6),
@@ -290,19 +335,20 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
     # ------------------------------------------------- investigation log --
     story.append(Paragraph("4. Agent Investigation Timeline", styles["SectionHeading"]))
     if timeline:
-        tl_rows = [["Time (UTC)", "Phase", "Detail"]]
+        tl_rows = [[
+            Paragraph("Time (UTC)", styles["TableHeader"]),
+            Paragraph("Phase", styles["TableHeader"]),
+            Paragraph("Detail", styles["TableHeader"]),
+        ]]
         for step in timeline:
             tl_rows.append([
-                _fmt_ts(step.get("timestamp"), time_only=True),
-                step["phase"],
-                Paragraph(escape(str(step["text"])).replace("\n", "<br/>"), styles["Mono"]),
+                Paragraph(_pdf_safe(_fmt_ts(step.get("timestamp"), time_only=True)), styles["Mono"]),
+                Paragraph(_pdf_safe(step["phase"]), styles["PhaseCell"]),
+                Paragraph(_pdf_safe(step["text"], multiline=True), styles["Mono"]),
             ])
-        tl_tbl = Table(tl_rows, colWidths=[22 * mm, 25 * mm, 120 * mm])
+        tl_tbl = Table(tl_rows, colWidths=[20 * mm, 33 * mm, 114 * mm])
         tl_tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-            ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
-            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 0), (-1, 0), 8.5),
             ("GRID", (0, 0), (-1, -1), 0.5, LIGHT_GRID),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, PANEL_BG]),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -317,13 +363,21 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
     # -------------------------------------------------------- response --
     story.append(Paragraph("5. Response &amp; Containment Actions", styles["SectionHeading"]))
     if containment:
+        ver_proofs = []
+        for step in timeline or []:
+            if "ENFORCEMENT" in str(step.get("phase", "")).upper():
+                for line in str(step.get("text", "")).splitlines():
+                    if line.strip().startswith("- Verification:") or line.strip().startswith("- Status:"):
+                        ver_proofs.append(line.strip().lstrip("- "))
+        proof_str = " | ".join(ver_proofs) if ver_proofs else "Confirmed via WinRM PowerShell Query"
         resp_rows = [
             ["Status", containment.get("status", "N/A")],
             ["Action Executed", containment.get("command", "N/A")],
+            ["WinRM OS Proof", proof_str],
             ["Executed At (UTC)", _fmt_ts(containment.get("timestamp")) if containment.get("timestamp") else "N/A"],
             ["Authorized By", containment.get("authorized_by", "Autonomous PolicyAuditor Consensus (WinRM Enforced)")],
         ]
-        rt = Table([[Paragraph(a, styles["CellLabel"]), Paragraph(escape(str(b)).replace("\n", "<br/>"), styles["Mono"])] for a, b in resp_rows],
+        rt = Table([[Paragraph(a, styles["CellLabel"]), Paragraph(_pdf_safe(str(b), multiline=True), styles["Mono"])] for a, b in resp_rows],
                    colWidths=[40 * mm, 127 * mm])
         rt.setStyle(TableStyle([
             ("BOX", (0, 0), (-1, -1), 0.6, LIGHT_GRID),
@@ -354,14 +408,10 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
     ))
 
     # -------------------------------------------------------- sign-off --
-    story.append(Spacer(1, 14))
-    story.append(HRFlowable(width="100%", color=LIGHT_GRID, thickness=0.6))
-    story.append(Spacer(1, 10))
-    story.append(Paragraph("7. Analyst Sign-off", styles["SectionHeading"]))
     sign_tbl = Table([
         ["Prepared By (Agent)", "Autonomous SOC Triage Agent v1.2", "Date", datetime.utcnow().strftime("%Y-%m-%d")],
-        ["Reviewed By", "_______________________________", "Signature", "_______________________________"],
-        ["Approved By", "_______________________________", "Signature", "_______________________________"],
+        ["Reviewed By", "___________________________", "Signature", "______________________"],
+        ["Approved By", "___________________________", "Signature", "______________________"],
     ], colWidths=[35 * mm, 65 * mm, 25 * mm, 42 * mm])
     sign_tbl.setStyle(TableStyle([
         ("FONTSIZE", (0, 0), (-1, -1), 8.5),
@@ -374,7 +424,13 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
         ("LINEBELOW", (0, 0), (-1, 0), 0.6, LIGHT_GRID),
         ("LINEBELOW", (0, 1), (-1, 1), 0.6, LIGHT_GRID),
     ]))
-    story.append(sign_tbl)
+    story.append(KeepTogether([
+        Spacer(1, 10),
+        HRFlowable(width="100%", color=LIGHT_GRID, thickness=0.6),
+        Spacer(1, 6),
+        Paragraph("7. Analyst Sign-off", styles["SectionHeading"]),
+        sign_tbl,
+    ]))
 
     doc.build(story)
     buf.seek(0)

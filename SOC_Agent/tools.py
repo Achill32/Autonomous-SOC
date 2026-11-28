@@ -439,6 +439,30 @@ def reset_all_containment(target_ip: str = "", username: str = "svc_demo", targe
     )
 
 
+def get_live_os_proof() -> str:
+    """
+    Read-only live OS telemetry & containment snapshot queried directly from win-victim-01
+    via WinRM so an evaluator can independently confirm attack artifacts and containment state.
+    """
+    ps = (
+        "$svc = Get-LocalUser -Name 'svc_demo' -ErrorAction SilentlyContinue; "
+        "$procs = @(Get-Process -Name 'litellm_postinstall' -ErrorAction SilentlyContinue); "
+        "$fwIn = (netsh advfirewall firewall show rule name=all | Select-String 'SOC_Agent_Block_' | ForEach-Object { $_.Line.Trim() }) -join '; '; "
+        "$sec4625 = @(Get-WinEvent -FilterHashtable @{LogName='Security'; ID=4625} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' (' + $_.Properties[5].Value + ' from ' + $_.Properties[19].Value + ')' }); "
+        "$sysmon = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Sysmon/Operational'; ID=1,3,11} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { 'EID=' + $_.Id + '@' + $_.TimeCreated.ToString('HH:mm:ss') }); "
+        "$staging = @(Get-ChildItem 'C:\\soclab\\staging' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name); "
+        "Write-Output ('ASSET=' + $env:COMPUTERNAME + ' | SVC_DEMO_ENABLED=' + ($svc.Enabled) + ' | LITELLM_PROCS=' + $procs.Count); "
+        "Write-Output ('FIREWALL_RULES=' + ($(if($fwIn){$fwIn}else{'NONE'}))); "
+        "Write-Output ('STAGING_FILES=' + ($(if($staging){$staging -join ','}else{'CLEAN'}))); "
+        "Write-Output ('SECURITY_4625_RECENT=' + ($(if($sec4625){$sec4625 -join ', '}else{'NONE'}))); "
+        "Write-Output ('SYSMON_RECENT=' + ($(if($sysmon){$sysmon -join ', '}else{'NONE'})))"
+    )
+    ok, stdout, stderr, victim_ip = _run_victim_ps(ps, timeout=20)
+    if not ok:
+        return f"[WinRM Proof Query Failed on {victim_ip}]: {stderr or stdout}"
+    return f"[Direct WinRM Live Query -> {victim_ip}]\n{stdout}"
+
+
 ALL_TOOLS = [
     virustotal_ip_lookup,
     virustotal_hash_lookup,

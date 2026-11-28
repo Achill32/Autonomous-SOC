@@ -25,7 +25,7 @@ from agent_core import (
     load_triage_state,
     save_triage_state,
 )
-from tools import reset_all_containment, get_victim_ip
+from tools import reset_all_containment, get_victim_ip, get_live_os_proof
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 PROTOTYPE_DIR = os.path.dirname(APP_DIR)
@@ -349,6 +349,12 @@ if show_metrics and active_panels > 0:
         if history:
             st.markdown("**📊 Live Evaluation Log (MTTD / MTTR)**")
             st.dataframe(pd.DataFrame(history)[["Incident ID", "Tactic", "Status", "MTTD (s)", "MTTR (s)"]], hide_index=True, use_container_width=True)
+
+        with st.expander("🔬 Live Windows OS Proof (Supervisor Verification)"):
+            if st.button("🔎 Query Win-Victim OS State Now", use_container_width=True):
+                st.session_state["live_os_proof"] = get_live_os_proof()
+            if st.session_state.get("live_os_proof"):
+                st.code(st.session_state["live_os_proof"], language="text")
 
         st.markdown("---")
         st.markdown("**📄 Incident Response Dossier (PDF)**")
