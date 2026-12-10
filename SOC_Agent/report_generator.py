@@ -81,6 +81,8 @@ MITRE_MAP = {
     "Brute Force": ("TA0006", "Credential Access", "T1110 - Brute Force / ARTEX Credential Spray"),
     "Credential Spray Attempt": ("TA0006", "Credential Access", "T1110.003 - Password Spraying"),
     "Supply-Chain Malware & C2": ("TA0002 / TA0011", "Execution & Command and Control", "T1195.002 / T1071.001 - LiteLLM Supply-Chain Trojan & C2"),
+    "Stolen-Token LotL Execution & Exfil": ("TA0002 / TA0010", "Execution & Exfiltration", "T1078 / T1059.001 / T1041 - 1Password / Rackspace LotL PowerShell"),
+    "NTLM Leak & Shadow Admin Persistence": ("TA0006 / TA0003", "Credential Access & Persistence", "T1187 / T1136.001 / T1098 - Outlook CVE-2026-124194 & Shadow Admin"),
     "Port Scan": ("TA0043", "Reconnaissance", "T1595 - Active Scanning"),
 }
 
@@ -308,6 +310,8 @@ def generate_incident_report(incident: dict, timeline: list, containment: dict |
         ioc_raw.append(["Malicious Process", proc_str, "Confirmed (Sysmon)"])
     if incident.get("File Hash") and incident["File Hash"] != "N/A":
         ioc_raw.append(["SHA256 File Hash", incident["File Hash"], "High (VirusTotal Enriched)"])
+    if incident.get("Command Line") and incident["Command Line"] != "N/A":
+        ioc_raw.append(["Command Line", str(incident["Command Line"])[:140], "Confirmed (Sysmon / PS4104)"])
     ioc_rows = [[
         Paragraph("Type", styles["TableHeader"]),
         Paragraph("Value", styles["TableHeader"]),

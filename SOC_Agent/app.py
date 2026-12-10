@@ -5,7 +5,7 @@ Autonomous Dual-Agent Tier-1 SOC Observability & Audit Console (Project ID: 955)
 Supports:
 - Autonomous Closed-Loop Mode (zero-click triage + PolicyAuditor + WinRM containment)
 - Supervised HITL Mode (demo toggle comparing automated vs human sign-off)
-- Scenario 1 (ARTEX / FortiBleed Recon & Spray) + Scenario 2 (LiteLLM Supply-Chain Malware & C2)
+- 4 Late-2026 Scenarios: (1) ARTEX Recon & Spray, (2) LiteLLM Malware & C2, (3) LotL PowerShell Hunter, (4) NTLM Leak & Shadow Admin
 - Empirical live MTTD & MTTR evaluation metrics and ReportLab PDF export
 """
 
@@ -97,7 +97,23 @@ with st.sidebar:
         except Exception as exc:
             st.error(f"Scenario 2 launch error: {exc}")
 
-    if st.button("🔄 Reset Lab & Re-Arm", use_container_width=True, type="primary", help="Flushes WinRM firewall rules, unlocks svc_demo, cleans staging, and resets telemetry watermark"):
+    if st.button("🔑 Scenario 3: LotL PowerShell Hunter", use_container_width=True, type="secondary"):
+        try:
+            script = os.path.join(PROTOTYPE_DIR, "simulate_lotl.py")
+            subprocess.Popen([sys.executable, script, current_target_ip])
+            st.toast(f"🔑 Scenario 3 (Stolen-Token LotL PowerShell) launched on {current_target_ip}!", icon="🔑")
+        except Exception as exc:
+            st.error(f"Scenario 3 launch error: {exc}")
+
+    if st.button("👤 Scenario 4: NTLM Leak & Shadow Admin", use_container_width=True, type="secondary"):
+        try:
+            script = os.path.join(PROTOTYPE_DIR, "simulate_ntlm_admin.py")
+            subprocess.Popen([sys.executable, script, current_target_ip])
+            st.toast(f"👤 Scenario 4 (Outlook NTLM Leak + Shadow Admin) launched on {current_target_ip}!", icon="👤")
+        except Exception as exc:
+            st.error(f"Scenario 4 launch error: {exc}")
+
+    if st.button("🔄 Reset Lab & Re-Arm", use_container_width=True, type="primary", help="Flushes WinRM firewall rules, unlocks svc_demo & ops_dev, removes svc_backup_26, cleans staging, and resets telemetry watermark"):
         try:
             reset_all_containment.invoke({"target_ip": current_target_ip, "username": "svc_demo", "target_host": "win-victim-01"})
             st.session_state.last_result = None
@@ -266,11 +282,12 @@ if show_telemetry and active_panels > 0:
                         "c2_port": selected_incident["C2 Port"],
                         "process_name": selected_incident["Process Name"],
                         "process_pid": selected_incident["Process PID"],
+                        "command_line": selected_incident.get("Command Line", "N/A"),
                         "sha256_hash": selected_incident["File Hash"],
                     },
                 })
         else:
-            st.info("🟢 Telemetry clean (0 unread high-risk alerts after reset watermark).\n\nTrigger **Scenario 1** or **Scenario 2** in the sidebar to observe autonomous end-to-end containment.")
+            st.info("🟢 Telemetry clean (0 unread high-risk alerts after reset watermark).\n\nTrigger any **Scenario 1–4** in the sidebar to observe autonomous end-to-end containment.")
     col_idx += 1
 
 # ------------------------------------------------------------------

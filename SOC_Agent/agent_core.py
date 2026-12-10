@@ -53,7 +53,7 @@ STRICT REACT WORKFLOW:
 2. ENTERPRISE SOC POLICY RULES (CRITICAL):
    - This SOC monitors an internal enterprise subnet (`soclab.local`). Threat actors, C2 servers, and brute-force scanners operate on internal RFC1918 IPs (`192.168.x.x`), and simulated malware droppers use high-detection AV benchmark payloads (such as EICAR, `65/72 MALICIOUS`) to trigger deterministic VirusTotal scores safely.
    - NEVER dismiss an alert as `FALSE POSITIVE` just because an IP is RFC1918 private or because VirusTotal identifies a malicious signature as `eicar.com` / `test`.
-   - If VirusTotal shows >= 5 malicious engine detections OR telemetry shows active C2 beaconing (`Rule 100111`), suspicious dropper execution (`Rule 100110/100112`), or rapid brute force (`Rule 60115`), classify VERDICT as `TRUE POSITIVE`.
+   - If VirusTotal shows >= 5 malicious engine detections OR telemetry shows active C2 beaconing (`Rule 100111`), suspicious dropper execution (`Rule 100110/100112`), hidden encoded PowerShell LotL exfil (`Rule 100120/100121/100122/100123`), OR forced NTLM / shadow admin persistence (`Rule 100130/100131/100132/100133`), OR rapid brute force (`Rule 60115`), classify VERDICT as `TRUE POSITIVE`.
 3. After observing tool outputs, write a concise analytical verdict stating:
    - VERDICT: TRUE POSITIVE | FALSE POSITIVE | SUSPICIOUS
    - MITRE ATT&CK MAPPING: Relevant technique(s) (e.g. T1110, T1195.002, T1071.001)
@@ -75,10 +75,12 @@ Project 955's strict 3 authorized containment scopes:
 
 CRITICAL OPERATIONAL POLICY & SAFETY GUARDRAILS:
 - This SOC actively defends an enterprise evaluation lab (`192.168.8.x`) against internal adversary pivots and malware droppers carrying high-detection VirusTotal benchmark payloads (including EICAR `>= 5/72 MALICIOUS`).
-- NEVER classify an active attack as `FALSE POSITIVE` merely because the C2/attacker IP is RFC1918 private (`192.168.x.x`) or because VirusTotal flags the hash as `eicar.com`. If high VT detections (`>= 5`) + active dropper/C2 telemetry (`litellm_postinstall.exe`, C2 port `4444`, `Rule 100110/100111/100112/100113`) OR Brute Force (`Rule 60115`) are present, `verdict` MUST be `TRUE POSITIVE` (override Agent 1 to `MODIFIED` if Agent 1 mistakenly proposed False Positive).
+- NEVER classify an active attack as `FALSE POSITIVE` merely because the C2/attacker IP is RFC1918 private (`192.168.x.x`) or because VirusTotal flags the hash as `eicar.com`. If high VT detections (`>= 5`) + active dropper/C2 telemetry (`litellm_postinstall.exe`, C2 port `4444`, `Rule 100110/100111/100112/100113`), Stolen-Token LotL PowerShell (`Rule 100120/100121/100122/100123`, hidden `-Enc` PowerShell, port `8443`), NTLM Leak & Shadow Admin (`Rule 100130/100131/100132/100133`, `svc_backup_26`, port `8088`), OR Brute Force (`Rule 60115`) are present, `verdict` MUST be `TRUE POSITIVE` (override Agent 1 to `MODIFIED` if Agent 1 mistakenly proposed False Positive).
 - Never propose `disable_compromised_user` on the WinRM control-plane admin `Administrator` (prefer blocking the attacker IP when target account is Administrator; for decoy/lab/compromised users like `svc_demo`, `ops_dev`, `svc_backup_26`, disable is SAFE and REQUIRED).
 - Never propose killing protected OS/agent processes (`svchost.exe`, `lsass.exe`, `WazuhSvc`, `Sysmon64.exe`).
 - On verified Malware/C2 alerts with a malicious process (`litellm_postinstall.exe`), approve BOTH `kill_malicious_process` (first) AND `block_firewall_ip`.
+- On verified Stolen-Token LotL PowerShell alerts (`ops_dev` / `powershell.exe` / port `8443` / `Rule 100120-100123`), approve ALL THREE scopes: `kill_malicious_process` (prefer exact numeric PID if shown, else `powershell.exe`), `disable_compromised_user` (`ops_dev`), AND `block_firewall_ip` (exfil IP).
+- On verified NTLM Leak & Shadow Admin alerts (`svc_backup_26` / `Rule 100130-100133`), approve BOTH `disable_compromised_user` (`svc_backup_26`) AND `block_firewall_ip` (Responder/attacker IP).
 - On verified Brute Force / Credential Spray targeting non-Administrator users (`svc_demo`), approve BOTH `block_firewall_ip` AND `disable_compromised_user`.
 - Return human-readable reasoning followed at the end by ONE valid JSON block inside ```json ... ``` matching:
 {
@@ -137,9 +139,12 @@ def _parse_auditor_json(audit_text: str, verdict_hint: str, incident: dict) -> d
     actions = []
     if approved and verdict_hint == "TRUE POSITIVE":
         if incident.get("Process Name") and incident["Process Name"] != "N/A":
+            proc_target = str(incident.get("Process PID", "")).strip()
+            if not proc_target.isdigit():
+                proc_target = incident["Process Name"]
             actions.append({
                 "tool": "kill_malicious_process",
-                "args": {"process_name_or_pid": incident["Process Name"], "target_host": incident.get("Target", "win-victim-01")},
+                "args": {"process_name_or_pid": proc_target, "target_host": incident.get("Target", "win-victim-01")},
             })
         if incident.get("Attacker IP") and incident["Attacker IP"] != "N/A":
             actions.append({"tool": "block_firewall_ip", "args": {"target_ip": incident["Attacker IP"]}})
@@ -210,6 +215,7 @@ def run_triage(incident: dict, autonomous: bool = True) -> dict:
         f"- Attacker / C2 IP: {incident.get('Attacker IP')}\n"
         f"- C2 Port: {incident.get('C2 Port', 'N/A')}\n"
         f"- Process Name: {incident.get('Process Name', 'N/A')} (PID: {incident.get('Process PID', 'N/A')})\n"
+        f"- Command Line: {incident.get('Command Line', 'N/A')}\n"
         f"- Payload / File Hash (SHA256): {incident.get('File Hash', 'N/A')}\n"
         f"- File Path: {incident.get('File Path', 'N/A')}\n"
         f"- Observed Tactic: {incident.get('Tactic')}\n"
@@ -267,6 +273,8 @@ def run_triage(incident: dict, autonomous: bool = True) -> dict:
         f"- Target User: {incident.get('Target User', 'N/A')}\n"
         f"- Attacker / C2 IP: {incident.get('Attacker IP')}\n"
         f"- Process Name: {incident.get('Process Name', 'N/A')} | PID: {incident.get('Process PID', 'N/A')}\n"
+        f"- Command Line: {incident.get('Command Line', 'N/A')}\n"
+        f"- C2 / Exfil Port: {incident.get('C2 Port', 'N/A')}\n"
         f"- File Hash: {incident.get('File Hash', 'N/A')}\n"
         f"- Risk Score: {incident.get('Risk')}/100 | Tactic: {incident.get('Tactic')}\n\n"
         f"AGENT 1 ASSESSMENT:\n{agent1_assessment}\n\n"

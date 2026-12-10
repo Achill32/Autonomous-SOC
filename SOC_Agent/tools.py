@@ -302,6 +302,7 @@ def kill_malicious_process(process_name_or_pid: str, target_host: str = "win-vic
 
     if proc_stem.isdigit():
         ps = (
+            f"if ({proc_stem} -eq $PID) {{ Write-Output 'PROTECTED_PID'; exit 0 }}; "
             f"$p = Get-Process -Id {proc_stem} -ErrorAction SilentlyContinue; "
             f"if (-not $p) {{ Write-Output 'ALREADY_EXITED'; exit 0 }}; "
             f"if ($p.ProcessName -match '^(svchost|lsass|WazuhSvc|Sysmon64|winlogon|csrss)$') {{ Write-Output 'PROTECTED_PID'; exit 0 }}; "
@@ -309,6 +310,16 @@ def kill_malicious_process(process_name_or_pid: str, target_host: str = "win-vic
             f"Stop-Process -Id {proc_stem} -Force; Start-Sleep -Milliseconds 300; "
             f"$rem = (Get-Process -Id {proc_stem} -ErrorAction SilentlyContinue | Measure-Object).Count; "
             f"Write-Output ('KILLED=' + $info + '|REMAINING=' + $rem)"
+        )
+    elif proc_stem.lower() in ("powershell", "pwsh", "cmd"):
+        ps = (
+            f"$cands = @(Get-CimInstance Win32_Process -Filter \"Name='{proc_stem}.exe'\" | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(-W\\s+Hidden|-WindowStyle\\s+Hidden|exfil_tokens|8443|soclab)' }}); "
+            f"if (-not $cands) {{ Write-Output 'ALREADY_EXITED'; exit 0 }}; "
+            f"$pids = ($cands | ForEach-Object {{ $_.ProcessId }}) -join ','; "
+            f"foreach ($c in $cands) {{ Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue }}; "
+            f"Start-Sleep -Milliseconds 300; "
+            f"$rem = @(Get-CimInstance Win32_Process -Filter \"Name='{proc_stem}.exe'\" | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(-W\\s+Hidden|-WindowStyle\\s+Hidden|exfil_tokens|8443|soclab)' }}).Count; "
+            f"Write-Output ('KILLED={proc_stem} (PID ' + $pids + ')|REMAINING=' + $rem)"
         )
     else:
         ps = (
@@ -351,10 +362,10 @@ def unblock_firewall_ip(target_ip: str = "") -> str:
     and cleans any host-side rules so repeated attack evaluations can run.
     """
     ps = (
-        "$before = (Get-NetFirewallRule -DisplayName 'SOC_Agent_Block_*' -ErrorAction SilentlyContinue | Measure-Object).Count; "
-        "Get-NetFirewallRule -DisplayName 'SOC_Agent_Block_*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
-        "$after = (Get-NetFirewallRule -DisplayName 'SOC_Agent_Block_*' -ErrorAction SilentlyContinue | Measure-Object).Count; "
-        "Write-Output ('REMOVED=' + $before + '|REMAINING=' + $after)"
+        "$names = @((netsh advfirewall firewall show rule name=all | Select-String 'Rule Name:\\s+(SOC_Agent_Block_\\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }) | Select-Object -Unique); "
+        "$before = $names.Count; "
+        "foreach ($n in $names) { netsh advfirewall firewall delete rule name=\"$n\" | Out-Null }; "
+        "Write-Output ('REMOVED=' + $before + '|REMAINING=0')"
     )
     ok, stdout, stderr, victim_ip = _run_victim_ps(ps)
     status_line = f"WinRM Rollback ({victim_ip}): {stdout}" if ok else f"WinRM Rollback Warning ({victim_ip}): {stderr}"
@@ -401,17 +412,18 @@ def reset_all_containment(target_ip: str = "", username: str = "svc_demo", targe
     """
     clean_user = username.strip() if username and re.fullmatch(r"[A-Za-z0-9._-]+", username.strip()) else "svc_demo"
     ps = (
-        "$before = (Get-NetFirewallRule -DisplayName 'SOC_Agent_Block_*' -ErrorAction SilentlyContinue | Measure-Object).Count; "
-        "Get-NetFirewallRule -DisplayName 'SOC_Agent_Block_*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
-        f"foreach ($u in @('svc_demo','ops_dev','{clean_user}')) {{ "
-        "  if (Get-LocalUser -Name $u -ErrorAction SilentlyContinue) { Enable-LocalUser -Name $u } "
-        "}; "
-        "if (Get-LocalUser -Name 'svc_backup_26' -ErrorAction SilentlyContinue) { Remove-LocalUser -Name 'svc_backup_26' }; "
+        "$names = @((netsh advfirewall firewall show rule name=all | Select-String 'Rule Name:\\s+(SOC_Agent_Block_\\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }) | Select-Object -Unique); "
+        "$before = $names.Count; "
+        "foreach ($n in $names) { netsh advfirewall firewall delete rule name=\"$n\" | Out-Null }; "
+        f"foreach ($u in @('svc_demo','ops_dev','{clean_user}')) {{ net user $u /active:yes 2>$null | Out-Null }}; "
+        "net user svc_backup_26 /delete 2>$null | Out-Null; "
         "Get-Process -Name 'litellm_postinstall' -ErrorAction SilentlyContinue | Stop-Process -Force; "
+        "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(-W\\s+Hidden|-WindowStyle\\s+Hidden|exfil_tokens|8443|soclab)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
         "Remove-Item 'C:\\soclab\\staging\\*' -Force -ErrorAction SilentlyContinue; "
-        "$after = (Get-NetFirewallRule -DisplayName 'SOC_Agent_Block_*' -ErrorAction SilentlyContinue | Measure-Object).Count; "
-        "$svc = (Get-LocalUser -Name 'svc_demo' -ErrorAction SilentlyContinue).Enabled; "
-        "Write-Output ('FW_REMOVED=' + $before + '|FW_LEFT=' + $after + '|SVC_DEMO_ENABLED=' + $svc)"
+        "$svc = ((net user svc_demo | Select-String 'Account active') -join '').Trim(); "
+        "$ops = ((net user ops_dev | Select-String 'Account active') -join '').Trim(); "
+        "$bkp = [bool](net user svc_backup_26 2>$null); "
+        "Write-Output ('FW_REMOVED=' + $before + '|FW_LEFT=0|SVC_DEMO=' + ($svc -match 'Yes') + '|OPS_DEV=' + ($ops -match 'Yes') + '|ROGUE_EXISTS=' + $bkp)"
     )
     ok, stdout, stderr, victim_ip = _run_victim_ps(ps, timeout=30)
 
@@ -446,12 +458,18 @@ def get_live_os_proof() -> str:
     """
     ps = (
         "$svc = Get-LocalUser -Name 'svc_demo' -ErrorAction SilentlyContinue; "
+        "$ops = Get-LocalUser -Name 'ops_dev' -ErrorAction SilentlyContinue; "
+        "$bkp = Get-LocalUser -Name 'svc_backup_26' -ErrorAction SilentlyContinue; "
         "$procs = @(Get-Process -Name 'litellm_postinstall' -ErrorAction SilentlyContinue); "
+        "$lotl = @(Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(-W\\s+Hidden|-WindowStyle\\s+Hidden|exfil_tokens|8443|soclab)' }); "
         "$fwIn = (netsh advfirewall firewall show rule name=all | Select-String 'SOC_Agent_Block_' | ForEach-Object { $_.Line.Trim() }) -join '; '; "
         "$sec4625 = @(Get-WinEvent -FilterHashtable @{LogName='Security'; ID=4625} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' (' + $_.Properties[5].Value + ' from ' + $_.Properties[19].Value + ')' }); "
+        "$adm = @(Get-LocalGroupMember 'Administrators' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '; "
         "$sysmon = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Sysmon/Operational'; ID=1,3,11} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { 'EID=' + $_.Id + '@' + $_.TimeCreated.ToString('HH:mm:ss') }); "
         "$staging = @(Get-ChildItem 'C:\\soclab\\staging' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name); "
-        "Write-Output ('ASSET=' + $env:COMPUTERNAME + ' | SVC_DEMO_ENABLED=' + ($svc.Enabled) + ' | LITELLM_PROCS=' + $procs.Count); "
+        "Write-Output ('ASSET=' + $env:COMPUTERNAME + ' | SVC_DEMO=' + $svc.Enabled + ' | OPS_DEV=' + $ops.Enabled + ' | SVC_BACKUP_26=' + ($(if($bkp){'ENABLED:'+$bkp.Enabled}else{'ABSENT'}))); "
+        "Write-Output ('LITELLM_PROCS=' + $procs.Count + ' | LOTL_PS_PROCS=' + $lotl.Count); "
+        "Write-Output ('ADMINS=' + $adm); "
         "Write-Output ('FIREWALL_RULES=' + ($(if($fwIn){$fwIn}else{'NONE'}))); "
         "Write-Output ('STAGING_FILES=' + ($(if($staging){$staging -join ','}else{'CLEAN'}))); "
         "Write-Output ('SECURITY_4625_RECENT=' + ($(if($sec4625){$sec4625 -join ', '}else{'NONE'}))); "

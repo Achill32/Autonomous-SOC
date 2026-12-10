@@ -117,6 +117,13 @@ def fetch_recent_alerts(limit: int = 120) -> list[dict]:
                     if subj == "administrator" and t_user in ("svc_demo", "ops_dev"):
                         continue
 
+                # Ignore containment/reset echo events (account disabled 4725, deleted 4726, group member removed 4733)
+                sys_eid = str(alert.get("data", {}).get("win", {}).get("system", {}).get("eventID", ""))
+                if rule_id == "60111" and str(eventdata.get("subjectUserName", "")).lower() == "administrator":
+                    continue
+                if rule_id == "60113" and sys_eid == "4733" and str(eventdata.get("subjectUserName", "")).lower() == "administrator":
+                    continue
+
                 if level >= 4:
                     alerts.append(alert)
                     if len(alerts) >= limit:
@@ -145,13 +152,20 @@ def _extract_sha256(eventdata: dict, syscheck: dict) -> str:
 
 def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
     """
-    Correlate and transform raw Wazuh alerts into clean dashboard incidents with Scenario 1 & 2 IOCs.
+    Correlate and transform raw Wazuh alerts into clean dashboard incidents across all 4 scenarios.
     """
-    # Pass 1: Collect correlation context across recent Scenario 1 & 2 alerts
+    # Pass 1: Collect correlation context across Scenarios 1-4
     staged_hashes = []
     malware_procs = []
     malware_c2 = []
     spray_users = []
+    lotl_procs = []
+    lotl_c2 = []
+    lotl_users = []
+    lotl_cmds = []
+    lotl_paths = []
+    shadow_users = []
+    ntlm_c2 = []
 
     for a in raw_alerts:
         rid = str(a.get("rule", {}).get("id", ""))
@@ -162,7 +176,11 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
         sc_sha = str(sc.get("sha256_after", "")).strip()
         if rid in ("100113", "554", "550") and sc_sha and sc_sha.lower() != EMPTY_SHA256:
             staged_hashes.append((ts_epoch, sc_sha, sc.get("path", "")))
+        if "exfil_tokens" in str(sc.get("path", "")).lower() or rid == "100123":
+            lotl_paths.append(str(sc.get("path") or r"C:\soclab\staging\exfil_tokens.b64"))
+
         img = str(ed.get("image") or ed.get("newProcessName") or "")
+        cmdline = str(ed.get("commandLine") or ed.get("scriptBlockText") or "")
         if "litellm_postinstall" in img.lower():
             malware_procs.append((ts_epoch, os.path.basename(img.replace("\\", "/")), str(ed.get("processId", ""))))
             if ed.get("destinationIp"):
@@ -170,10 +188,32 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
         if rid in ("60115", "60122") and ed.get("targetUserName") and ed.get("targetUserName") != "-":
             spray_users.append((ts_epoch, str(ed.get("targetUserName"))))
 
+        if rid in ("100120", "100121", "100122"):
+            if "powershell" in img.lower():
+                lotl_procs.append((ts_epoch, "powershell.exe", str(ed.get("processId", ""))))
+            if ed.get("destinationIp"):
+                lotl_c2.append((ts_epoch, str(ed.get("destinationIp")), str(ed.get("destinationPort", "8443"))))
+            if cmdline:
+                lotl_cmds.append(cmdline)
+            ed_user = str(ed.get("user") or ed.get("targetUserName") or "")
+            if "ops_dev" in ed_user.lower():
+                lotl_users.append("ops_dev")
+        if str(ed.get("targetUserName", "")).lower() == "ops_dev":
+            lotl_users.append("ops_dev")
+
+        if rid in ("100130", "100131", "100132", "100133"):
+            t_u = str(ed.get("targetUserName") or "")
+            if t_u.lower() == "svc_backup_26" or "svc_backup_26" in cmdline.lower() or "svc_backup_26" in str(ed.get("memberName", "")).lower():
+                shadow_users.append("svc_backup_26")
+            if ed.get("destinationIp"):
+                ntlm_c2.append((ts_epoch, str(ed.get("destinationIp")), str(ed.get("destinationPort", "8088"))))
+
     incidents = []
     seen_ids = set()
     malware_burst_primary_seen = False
     brute_burst_primary_seen = False
+    lotl_burst_primary_seen = False
+    shadow_burst_primary_seen = False
 
     for a in raw_alerts:
         rule = a.get("rule", {})
@@ -195,28 +235,44 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
         seen_ids.add(inc_id)
 
         is_malware_event = rule_id in ("100110", "100111", "100112", "100113") or (
-            rule_id in ("554", "550") and "soclab" in str(sc.get("path", "")).lower()
+            rule_id in ("554", "550") and "litellm" in str(sc.get("path", "")).lower()
         )
+        is_lotl_event = rule_id in ("100120", "100121", "100122", "100123") or (
+            rule_id in ("554", "550") and "exfil_tokens" in str(sc.get("path", "")).lower()
+        )
+        is_shadow_event = rule_id in ("100130", "100131", "100132", "100133")
         is_brute_event = rule_id == "60115" or "Multiple" in desc and "Logon Failure" in desc
         is_single_fail = rule_id == "60122" or "authentication_failed" in groups
 
-        # Deduplicate noisy secondary alerts within the same attack burst so agent acts cleanly once per attack
+        # Suppress redundant secondary alerts within the same attack burst
         if is_malware_event:
-            # Prefer C2 beacon (100111) or FIM payload (100113) or Execution (100110) — pick highest-priority first
             if malware_burst_primary_seen:
                 continue
-            if rule_id in ("100111", "100113", "100110", "100112", "554", "550"):
-                malware_burst_primary_seen = True
+            malware_burst_primary_seen = True
+
+        if is_lotl_event:
+            if lotl_burst_primary_seen:
+                continue
+            lotl_burst_primary_seen = True
+        elif rule_id in ("91809", "92057", "92657") and (lotl_burst_primary_seen or lotl_procs):
+            continue
+
+        if is_shadow_event:
+            if shadow_burst_primary_seen:
+                continue
+            shadow_burst_primary_seen = True
+        elif rule_id in ("60109", "60110", "60113", "60160", "60170") and (shadow_burst_primary_seen or shadow_users):
+            continue
 
         if is_brute_event:
             brute_burst_primary_seen = True
         elif is_single_fail and brute_burst_primary_seen:
-            # Suppress redundant individual 60122 failures once aggregated 60115 Brute Force has fired
             continue
 
         target = agent.get("name", "win-victim-01")
         process_name = os.path.basename(str(ed.get("image") or ed.get("newProcessName") or "").replace("\\", "/"))
         process_pid = str(ed.get("processId") or ed.get("newProcessId") or "")
+        command_line = str(ed.get("commandLine") or ed.get("scriptBlockText") or "")
         file_path = str(sc.get("path") or ed.get("targetFilename") or "")
         file_hash = _extract_sha256(ed, sc)
         c2_ip = str(ed.get("destinationIp") or "")
@@ -224,7 +280,6 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
         target_user = str(ed.get("targetUserName") or "")
 
         if is_malware_event:
-            # Correlate staged EICAR SHA256 + live process PID + C2 IP from sibling events
             if not file_hash and staged_hashes:
                 file_hash = staged_hashes[0][1]
                 file_path = file_path or staged_hashes[0][2]
@@ -236,6 +291,30 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
                 c2_port = c2_port or malware_c2[0][2]
             risk_score = 95
             tactic = "Supply-Chain Malware & C2"
+        elif is_lotl_event:
+            process_name = process_name or (lotl_procs[0][1] if lotl_procs else "powershell.exe")
+            if (not process_pid or process_pid == "-") and lotl_procs:
+                process_pid = lotl_procs[0][2]
+            target_user = (lotl_users[0] if lotl_users else "ops_dev")
+            if not c2_ip and lotl_c2:
+                c2_ip = lotl_c2[0][1]
+                c2_port = c2_port or lotl_c2[0][2]
+            if not command_line and lotl_cmds:
+                command_line = lotl_cmds[0]
+            if not file_path and lotl_paths:
+                file_path = lotl_paths[0]
+            risk_score = 94
+            tactic = "Stolen-Token LotL Execution & Exfil"
+        elif is_shadow_event:
+            target_user = shadow_users[0] if shadow_users else "svc_backup_26"
+            if not c2_ip and ntlm_c2:
+                c2_ip = ntlm_c2[0][1]
+                c2_port = c2_port or ntlm_c2[0][2]
+            # Scenario 4 remediation is account disable + firewall block (short-lived net/Invoke-WebRequest already exited)
+            process_name = "N/A"
+            process_pid = "N/A"
+            risk_score = 98
+            tactic = "NTLM Leak & Shadow Admin Persistence"
         elif is_brute_event:
             risk_score = 85
             tactic = "Brute Force"
@@ -265,6 +344,7 @@ def normalize_incidents(raw_alerts: list[dict]) -> list[dict]:
             "Target User": target_user if (target_user and target_user != "-") else "N/A",
             "Process Name": process_name or "N/A",
             "Process PID": process_pid or "N/A",
+            "Command Line": command_line[:180] if command_line else "N/A",
             "File Hash": file_hash or "N/A",
             "File Path": file_path or "N/A",
             "C2 Port": c2_port or "N/A",
